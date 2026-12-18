@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.0",
+  "id": "core_docx_template_merge",
+  "version": "1.0.0",
+  "name": "通用 Word 报告与模板套打",
+  "desc": "基于纯标准库 OpenXML 引擎的通用 Word 文档积木：支持任意数据集一键导出规范报告，或上传自定义 .docx 模板自动扫描 {{占位符}} 批量套打。",
+  "icon": "📄",
+  "author": "CanvasDesk Core",
+  "defaultSpan": 6,
+  "tags": ["核心通用", "Word文档", "模板套打"],
+  "frontend": {
+    "html": "<div class=\"wd-box\">\n  <div class=\"wd-tabs\">\n    <button id=\"tGen\" class=\"wd-tab on\">数据报告生成</button>\n    <button id=\"tTpl\" class=\"wd-tab\">自定义 .docx 模板套打</button>\n  </div>\n  <div id=\"pGen\" class=\"wd-pane\">\n    <div class=\"wd-row\">\n      <select id=\"wDs\" class=\"wd-inp\">\n        <option value=\"ds_projects\">通用项目台账 (ds_projects)</option>\n        <option value=\"ds_group_summary\">团队分组汇总 (ds_group_summary)</option>\n        <option value=\"ds_metric_watch\">实时指标监控 (ds_metric_watch)</option>\n      </select>\n      <input id=\"wTitle\" class=\"wd-inp\" placeholder=\"文档标题（留空自动生成）\">\n    </div>\n    <input id=\"wRemark\" class=\"wd-inp\" placeholder=\"附加说明或审批备注（可选）\">\n    <button id=\"wDoGen\" class=\"wd-btn wd-pri\">生成并下载 .docx 报告</button>\n    <div id=\"wPrev\" class=\"wd-prev\"></div>\n  </div>\n  <div id=\"pTpl\" class=\"wd-pane\" style=\"display:none\">\n    <input id=\"wFile\" type=\"file\" accept=\".docx\" class=\"wd-inp\">\n    <div id=\"wFields\" class=\"wd-fields\">请先上传包含 {{字段名}} 或 MERGEFIELD 的 .docx 模板文件。</div>\n    <button id=\"wDoMerge\" class=\"wd-btn wd-pri\" disabled>执行模板套打并下载 .docx</button>\n  </div>\n</div>",
+    "css": ".wd-box{font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#0F172A;display:flex;flex-direction:column;gap:8px}.wd-tabs{display:flex;gap:6px;border-bottom:1px solid #E2E8F0;padding-bottom:6px}.wd-tab{border:1px solid #CBD5E1;border-radius:6px;padding:4px 10px;font-size:12px;background:#fff;color:#475569;cursor:pointer}.wd-tab.on{background:#2563EB;border-color:#2563EB;color:#fff;font-weight:600}.wd-pane{display:flex;flex-direction:column;gap:8px}.wd-row{display:grid;grid-template-columns:1fr 1fr;gap:6px}.wd-inp{border:1px solid #CBD5E1;border-radius:6px;padding:5px 8px;font-size:12px;background:#fff;color:#0F172A;width:100%;box-sizing:border-box}.wd-btn{border-radius:6px;padding:6px 12px;font-size:12px;font-weight:600;border:1px solid #CBD5E1;cursor:pointer}.wd-pri{background:#2563EB;border-color:#2563EB;color:#fff}.wd-pri:disabled{opacity:.45;cursor:not-allowed}.wd-prev,.wd-fields{padding:8px;border:1px solid #E2E8F0;border-radius:6px;background:#F8FAFC;font-size:11px;color:#334155;max-height:160px;overflow:auto}.wd-fld{display:grid;grid-template-columns:110px 1fr;gap:6px;align-items:center;margin-bottom:5px}",
+    "js": "function render(ctx) {\n  if (ctx.root.dataset.wdInit === '1') return;\n  ctx.root.dataset.wdInit = '1';\n  let tplB64 = '', tplFields = [];\n  const $ = (id) => ctx.root.querySelector('#' + id);\n  const esc = ctx.escapeHtml;\n  $('tGen').onclick = () => { $('tGen').classList.add('on'); $('tTpl').classList.remove('on'); $('pGen').style.display='flex'; $('pTpl').style.display='none'; };\n  $('tTpl').onclick = () => { $('tTpl').classList.add('on'); $('tGen').classList.remove('on'); $('pTpl').style.display='flex'; $('pGen').style.display='none'; };\n  $('wDoGen').onclick = async () => {\n    $('wPrev').textContent = '正在生成 .docx 文档...';\n    try{\n      const r = await ctx.callPlugin('generate', { dataSourceId: $('wDs').value, title: $('wTitle').value, remark: $('wRemark').value });\n      $('wPrev').innerHTML = (r.previewHtml || '') + '<div style=\"margin-top:6px;color:#1D4ED8\">✅ 已生成 ' + esc(r.filename) + '（' + r.sizeBytes + ' 字节）</div>';\n      if(r.base64) ctx.downloadBase64(r.filename, r.base64, r.mime);\n    }catch(e){ $('wPrev').textContent = '生成失败：' + e.message; }\n  };\n  $('wFile').onchange = async (ev) => {\n    const file = ev.target.files && ev.target.files[0];\n    if(!file) return;\n    const reader = new FileReader();\n    reader.onload = async () => {\n      tplB64 = String(reader.result || '').split(',')[1] || '';\n      try{\n        const r = await ctx.callPlugin('inspect_template', { templateBase64: tplB64 });\n        tplFields = r.fields || [];\n        $('wFields').innerHTML = tplFields.length ? tplFields.map(f => '<div class=\"wd-fld\"><label>{{'+esc(f)+'}}</label><input class=\"wd-inp wf-val\" data-k=\"'+esc(f)+'\" placeholder=\"填写替换值\"></div>').join('') : '模板中未检测到 {{字段名}} 占位符，仍可直接输出原文档。';\n        $('wDoMerge').disabled = false;\n      }catch(e){ $('wFields').textContent = '解析模板失败：' + e.message; }\n    };\n    reader.readAsDataURL(file);\n  };\n  $('wDoMerge').onclick = async () => {\n    if(!tplB64) return;\n    const values = {};\n    ctx.root.querySelectorAll('.wf-val').forEach(el => { values[el.dataset.k] = el.value; });\n    const r = await ctx.callPlugin('render_template', { templateBase64: tplB64, values, filename: '套打文档.docx' });\n    if(r.base64) ctx.downloadBase64(r.filename, r.base64, r.mime);\n  };\n}"
+  },
+  "backend": {
+    "kind": "inline_python",
+    "actions": [
+      {
+        "id": "generate",
+        "label": "从任意数据源生成通用 .docx 报告",
+        "code": "def handle(payload, ctx):\n    return ctx['docx_generate'](payload or {})\n"
+      },
+      {
+        "id": "inspect_template",
+        "label": "扫描 .docx 模板中的 {{占位符}} 与 MERGEFIELD",
+        "code": "def handle(payload, ctx):\n    return ctx['docx_inspect_template'](payload or {})\n"
+      },
+      {
+        "id": "render_template",
+        "label": "渲染自定义 .docx 模板并输出 Base64",
+        "code": "def handle(payload, ctx):\n    return ctx['docx_render_template'](payload or {})\n"
+      }
+    ]
+  }
+}

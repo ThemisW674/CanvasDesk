@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录项目 · CanvasDesk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#f4f6fa;color:#20242b;font:14px system-ui,sans-serif}
+form{width:min(92vw,390px);padding:32px;background:white;border:1px solid #e0e4ec;border-radius:18px;box-shadow:0 14px 46px #2036590d}
+strong{font-size:14px;color:#245ce5}h1{font-size:24px;letter-spacing:-.03em;margin:21px 0}label{display:block;margin:16px 0}
+button,input{background:white;font:inherit;width:100%;padding:12px 13px;border:1px solid #cfd6df;border-radius:9px;margin-top:6px}button{color:white;background:#215be8;cursor:pointer;border:none;font-weight:600}
+output{display:block;color:#b82535;margin-top:10px}
+</style>
+<form><strong>CanvasDesk</strong><h1>登录项目</h1>
+<label>账号<input name="login" required autofocus autocomplete="username"></label>
+<label>密码<input name="password" required type="password" autocomplete="current-password"></label>
+<button>登录</button><output role="alert"></output></form>
+<script>
+document.querySelector('form').onsubmit=async e=>{
+  e.preventDefault();
+  const form=e.target,button=form.querySelector('button');
+  button.disabled=true;
+  try{
+    const url=location.pathname==='/'?'':location.pathname;
+    const r=await fetch(url+'/api/v1/team/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+    if(!r.ok)throw Error((await r.json()).error);
+    location.reload();
+  }catch(err){form.querySelector('output').textContent=err.message;}
+  finally{button.disabled=false;}
+};
+</script></html>

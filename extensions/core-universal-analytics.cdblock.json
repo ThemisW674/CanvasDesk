@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "1.0",
+  "id": "core_universal_analytics",
+  "version": "1.1.0",
+  "name": "通用指标分析与导出",
+  "desc": "面向任意结构化数据集的通用聚合分析积木：支持动态切换数据源、自动计算数值 KPI、分组分布条形图以及一键导出 CSV。",
+  "icon": "📊",
+  "author": "CanvasDesk Core",
+  "defaultSpan": 6,
+  "tags": ["核心通用", "聚合分析", "CSV导出"],
+  "frontend": {
+    "html": "<div class=\"ua-wrap\">\n  <div class=\"ua-top\">\n    <select id=\"uaDs\" class=\"ua-sel\">\n      <option value=\"ds_projects\">通用项目台账 (ds_projects)</option>\n      <option value=\"ds_metric_watch\">实时指标监控 (ds_metric_watch)</option>\n      <option value=\"ds_group_summary\">团队分组汇总 (ds_group_summary)</option>\n      <option value=\"ds_ext_records\">通用扩展台账 (ds_ext_records)</option>\n    </select>\n    <button id=\"uaRun\" class=\"ua-btn ua-pri\">刷新统计</button>\n    <button id=\"uaCsv\" class=\"ua-btn\">导出 CSV</button>\n  </div>\n  <div id=\"uaKpis\" class=\"ua-kpis\"></div>\n  <div id=\"uaBars\" class=\"ua-bars\"></div>\n</div>",
+    "css": ".ua-wrap{font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#0F172A;display:flex;flex-direction:column;gap:10px}.ua-top{display:flex;gap:6px;align-items:center}.ua-sel{flex:1;border:1px solid #CBD5E1;border-radius:6px;padding:5px 8px;font-size:12px;background:#fff;color:#0F172A}.ua-btn{border:1px solid #CBD5E1;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;background:#fff;color:#1E293B;cursor:pointer}.ua-pri{background:#2563EB;border-color:#2563EB;color:#fff}.ua-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.ua-kpi{background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:8px 10px}.ua-kpi .l{font-size:11px;color:#64748B}.ua-kpi .v{font-size:16px;font-weight:700;color:#1D4ED8;margin-top:2px}.ua-bars{display:flex;flex-direction:column;gap:6px}.ua-row{display:grid;grid-template-columns:84px 1fr 48px;gap:8px;align-items:center;font-size:11px}.ua-track{height:8px;background:#EFF6FF;border-radius:999px;overflow:hidden}.ua-fill{height:100%;background:#2563EB;border-radius:999px}",
+    "js": "function render(ctx) {\n  if (ctx.root.dataset.uaInit === '1') return;\n  ctx.root.dataset.uaInit = '1';\n  let lastCsvText = '';\n  const $ = (id) => ctx.root.querySelector('#' + id);\n  const esc = ctx.escapeHtml;\n  async function refresh(){\n    const dsId = $('uaDs').value;\n    const res = await ctx.callPlugin('summarize', { dataSourceId: dsId });\n    lastCsvText = res.csvText || '';\n    $('uaKpis').innerHTML = (res.kpis || []).map(k => '<div class=\"ua-kpi\"><div class=\"l\">'+esc(k.label)+'</div><div class=\"v\">'+esc(k.value)+'</div></div>').join('');\n    const groups = res.groups || [];\n    const mx = Math.max(1, ...groups.map(g => g.count));\n    $('uaBars').innerHTML = groups.map(g => '<div class=\"ua-row\"><span>'+esc(g.label)+'</span><div class=\"ua-track\"><div class=\"ua-fill\" style=\"width:'+Math.round(g.count/mx*100)+'%\"></div></div><span style=\"text-align:right;font-weight:600\">'+g.count+'</span></div>').join('');\n  }\n  $('uaRun').onclick = refresh;\n  $('uaDs').onchange = refresh;\n  $('uaCsv').onclick = () => {\n    if(!lastCsvText) return;\n    ctx.download($('uaDs').value + '_export.csv', '\\ufeff' + lastCsvText, 'text/csv;charset=utf-8');\n  };\n  refresh();\n}"
+  },
+  "backend": {
+    "kind": "inline_python",
+    "actions": [
+      {
+        "id": "summarize",
+        "label": "计算通用数据集 KPI、分组分布并生成 CSV",
+        "code": "def handle(payload, ctx):\n    import collections\n    ds_id = str(payload.get('dataSourceId') or 'ds_projects')\n    ds = ctx['query_datasource'](ds_id)\n    rows = ds.get('rows') or []\n    tot_budget = round(sum(float(r.get('budget') or 0) for r in rows), 2)\n    tot_actual = round(sum(float(r.get('actual') or 0) for r in rows), 2)\n    metrics = [float(r['metric']) for r in rows if isinstance(r.get('metric'), (int, float))]\n    avg_metric = round(sum(metrics) / len(metrics), 2) if metrics else 0.0\n    grp_key = 'team' if rows and 'team' in rows[0] else ('namespace' if rows and 'namespace' in rows[0] else 'status')\n    counter = collections.Counter(str(r.get(grp_key) or '未分组') for r in rows)\n    groups = [{'label': k, 'count': v} for k, v in counter.most_common(6)]\n    cols = [c.get('key') for c in (ds.get('columns') or []) if c.get('key')][:8]\n    if not cols and rows:\n        cols = [k for k in rows[0].keys() if not str(k).startswith('_')][:8]\n    lines = [','.join(str(c) for c in cols)]\n    for r in rows[:200]:\n        lines.append(','.join('\"' + str(r.get(c, '')).replace('\"', '\"\"') + '\"' for c in cols))\n    csv_text = '\\n'.join(lines)\n    return {\n        'dataSourceId': ds_id,\n        'rowCount': len(rows),\n        'kpis': [\n            {'label': '总记录数', 'value': str(len(rows))},\n            {'label': '合计计划 / 已落地', 'value': f'{tot_budget} / {tot_actual}'},\n            {'label': '核心指标均值', 'value': f'{avg_metric}%'},\n        ],\n        'groups': groups,\n        'csvText': csv_text,\n        'csvBase64': '',\n    }\n"
+      },
+      {
+        "id": "field_stats",
+        "label": "按字段统计数值与缺失量",
+        "code": "def handle(payload, ctx):\n    return ctx['field_stats'](payload['dataSourceId'], payload['column'])\n"
+      },
+      {
+        "id": "compare_values",
+        "label": "核对差额与容差",
+        "code": "def handle(payload, ctx):\n    import decimal\n    actual, reference, tolerance = [decimal.Decimal(str(v)) for v in (payload['actual'], payload['reference'], payload.get('tolerance', 0))]\n    if not all(v.is_finite() and abs(v) <= 1e18 for v in (actual, reference, tolerance)) or tolerance < 0:\n        raise ValueError('请核对数值和非负容差')\n    delta = actual - reference\n    return {'difference':float(delta), 'withinTolerance':abs(delta) <= tolerance}\n"
+      },
+      {
+        "id": "check_required",
+        "label": "检查一组必填字段",
+        "code": "def handle(payload, ctx):\n    values = payload['values']\n    if not isinstance(values, dict) or not 1 <= len(values) <= 80:\n        raise ValueError('请选择需检查的字段')\n    missing = [k for k,v in values.items() if v is None or str(v).strip() == '']\n    return {'complete':not missing, 'missingCount':len(missing), 'missingNames':'、'.join(missing)}\n"
+      },
+      {
+        "id": "render_text",
+        "label": "按字段填入文本模板",
+        "code": "def handle(payload, ctx):\n    import re\n    template = payload['template']\n    values = payload['values']\n    if not isinstance(template, str) or len(template)>2000 or not isinstance(values, dict):\n        raise ValueError('请核对模板与字段')\n    pattern = r'\\{\\{([\\w.-]{1,60})\\}\\}'\n    keys = re.findall(pattern, template)\n    if not keys or len(keys)>80 or '{{' in re.sub(pattern, '', template) or '}}' in re.sub(pattern, '', template):\n        raise ValueError('请使用双花括号字段名')\n    for k in keys:\n        if values.get(k) is None or not str(values[k]).strip() or len(str(values[k]))>2000:\n            raise ValueError('模板字段为空或过长')\n    result = re.sub(pattern, lambda m: str(values[m.group(1)]), template)\n    if len(result)>2000:\n        raise ValueError('结果超过 2000 字')\n    return {'rendered':result}\n"
+      }
+    ]
+  }
+}

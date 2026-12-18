@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>站点分析 · CanvasDesk</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fb;color:#17243d;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+#app{padding:0}
+body:has(>#app){background:white}
+#app header{padding:10px 14px 0;margin-bottom:10px}
+#app .rankHead h2{display:none}
+#app .rankHead{justify-content:end;margin-bottom:6px}
+#app .rank{padding:8px 12px}
+main{max-width:1192px;margin:auto;padding:28px 32px 48px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+main>section{background:white;border:1px solid #e1e6ef;border-radius:15px;box-shadow:0 2px 4px #17243d05}
+main>section:first-child{grid-column:1/-1;background:none;box-shadow:none;border:0}
+main .trend{background:white;border:1px solid #e1e6ef;border-radius:15px;box-shadow:0 2px 4px #17243d05}
+button,select{font:inherit;color:inherit;background:none;border:none;cursor:pointer;padding:0}
+button:focus-visible,select:focus-visible,.plot:focus-visible{outline:2px solid #4a69ec;outline-offset:-2px}
+header,.brand,.tools,.legend,.rankHead,.row,.keys,.chipbar{display:flex;align-items:center;gap:10px}
+header,.legend,.rankHead,.row{justify-content:space-between}
+header,.tools{flex-wrap:wrap}
+.chipbar{min-width:0;overflow-x:auto}
+.chipbar button{white-space:nowrap;padding:3px 8px;font-size:12px}
+.chipbar:not(:empty)+.period{display:none}
+header{margin-bottom:17px}
+.brand>svg{width:40px;height:40px}
+h1,h2{margin:0;font-weight:650}
+h1{font-size:21px;letter-spacing:-.65px}
+h2{font-size:16px}
+.badge{font-size:12px;color:#586987;background:#e9edf5;padding:3px 9px;border-radius:6px}
+.tools>*,.chipbar button{background:#fff;border:1px solid #dbe1eb;display:flex;align-items:center;gap:7px;padding:7px 12px;border-radius:8px;font-size:13px}
+.tools label{padding:0 11px}
+.tools select{padding:8px 0}
+.tools svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.tools button:hover,.tools label:hover{border-color:#92a5dc}
+.tools [aria-pressed=true],.chipbar button{color:#355bd9;background:#edf2ff;border-color:#cedbff}
+.chipbar:empty{display:none}
+.metrics{display:grid;grid-template-columns:repeat(6,1fr);border-bottom:1px solid #edf0f6}
+.metric{text-align:left;padding:18px 12px 15px 24px;position:relative;border-top:3px solid transparent}
+.metric:first-child{border-radius:14px 0 0}
+.metric:last-child{border-radius:0 14px 0 0}
+.metric:hover,.row:hover{background:#f7f9fe}
+.metric[aria-pressed=true]{background:linear-gradient(#edf3ff,#fafcff);border-color:#4065f2}
+.metric span,.keys,.legend,.rankHead small{font-size:13px;color:#65738b}
+.metric strong{display:block;font-size:27px;letter-spacing:-.7px;font-weight:630;margin:1px 0}
+.metric[aria-pressed=true] strong{color:#315ae3}
+.metric small{font-size:12px;font-weight:550;color:#66738a}
+.metric .good{color:#067961}
+.metric .bad{color:#c74454}
+.legend{padding:14px 24px 8px;min-height:51px;flex-wrap:nowrap}
+.keys{gap:16px;flex-shrink:0}
+.keys span:before{content:"";display:inline-block;width:16px;border-top:3px solid #4065f2;margin:0 6px 3px 0}
+.keys span+span:before{border-top:2px dashed #a5b3d1}
+.plot{height:228px;margin:0 20px 14px;position:relative;cursor:crosshair}
+.plot svg{display:block;width:100%;height:100%;overflow:visible}
+.plot text{fill:#78859b;font:11px -apple-system,sans-serif}
+.tip{position:absolute;top:8px;pointer-events:none;border-radius:9px;background:#192744;color:white;padding:10px 13px;font-size:12px;line-height:1.8;box-shadow:0 4px 16px #18203624}
+.rank{display:flex;flex-direction:column;padding:18px 22px 20px}
+.rankHead{margin-bottom:14px}
+.rankHead small{font-size:12px}
+.row{width:100%;position:relative;text-align:left;margin-top:5px;padding:7px 9px;font-size:13px;isolation:isolate;border-radius:5px}
+.row:before{content:"";position:absolute;inset:0 auto 0 0;background:var(--wash);width:var(--size);border-radius:5px;z-index:-1}
+.row[aria-pressed=true]{outline:1px solid #6885e0}
+.row b{font-weight:560}
+.row em{display:inline-block;text-align:right;font-style:normal;color:#62708a;min-width:56px;font-size:12px}
+.row span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.row i{font-style:normal;display:inline-grid;place-items:center;border-radius:5px;background:white;color:var(--mark);width:19px;height:19px;font-size:12px;font-weight:700;margin-right:8px}
+@media(max-width:880px){
+main{padding:18px;gap:14px}
+.metric{padding:13px 8px 11px 13px}
+.metric strong{font-size:22px}
+.rank{padding:14px}
+}
+@media(max-width:700px){
+main{grid-template-columns:100%;padding:14px}
+.metrics{grid-template-columns:repeat(3,1fr)}
+.metric strong{font-size:20px}
+.brand>svg{width:32px;height:32px}
+.tools>*{font-size:12px}
+.legend{padding:14px 12px 8px;flex-wrap:wrap}
+.plot{margin:0 10px 8px}
+.plot{height:192px}
+}
+</style>
+<main>
+<section data-panel="overview"></section>
+<section data-panel="source"></section>
+<section data-panel="page"></section>
+<section data-panel="region"></section>
+<section data-panel="device"></section>
+</main>
+<script>
+function render(ctx) {
+  const root = ctx.root.matches('[data-panel]') ? ctx.root : ctx.root.querySelector('[data-panel]');
+  if (root.dataset.ready) return;
+  root.dataset.ready = '1';
+  const panel = root.dataset.panel;
+  const dimensions = {
+    source: ['访问来源', '直接访问', 'Google', '微信', '百度', 'GitHub', '知乎'],
+    page: ['入口页面', '/', '/templates', '/docs', '/pricing', '/blog', '/download'],
+    region: ['访客地区', '上海', '北京', '深圳', '杭州', '广州', '成都'],
+    device: ['设备系统', 'macOS', 'iOS', 'Windows', 'Android', 'Linux', '其他']
+  };
+  const colors = {source:'#e5eeff',page:'#edeaff',region:'#def4f2',device:'#ffeddc'};
+  const numbers = x => Math.round(x).toLocaleString('zh-CN');
+  const percent = x => (x*100).toFixed(1)+'%';
+  const title = key => dimensions[key][0];
+  const choose = (key,index) => ctx.emit('traffic.pick',{key,index});
+  if (panel !== 'overview') {
+    const marks = ['↗','G','微','百','GH','知'];
+    const inks = ['#516783','#3476ee','#12976c','#394ae0','#1b253a','#1879e2'];
+    root.innerHTML = `<div class="rank" style="--wash:${colors[panel]}">
+      <div class="rankHead"><h2>${title(panel)}</h2><small>访问次数　占比</small></div>
+      ${dimensions[panel].slice(1).map((name,i)=>`<button class="row">
+        <span>${panel==='source'?`<i style="--mark:${inks[i]}">${marks[i]}</i>`:''}${name}</span>
+        <span><b></b><em></em></span></button>`).join('')}</div>`;
+    const buttons = root.querySelectorAll('.row');
+    buttons.forEach((row,i)=>row.onclick=()=>choose(panel,i));
+    ctx.on('traffic.ranks', ({counts, filters}) => {
+      const rows = counts[panel];
+      const total = rows.reduce((a,b)=>a+b);
+      const order = rows.map((v,i)=>i).sort((a,b)=>rows[b]-rows[a]);
+      buttons.forEach((row,i)=>{
+        row.style.order=order.indexOf(i);
+        row.style.setProperty('--size',72*rows[i]/(rows[order[0]]||1)+'%');
+        row.setAttribute('aria-pressed',filters[panel]===i);
+        row.querySelector('b').textContent=numbers(rows[i]);
+        row.querySelector('em').textContent=percent(rows[i]/(total||1));
+      });
+    });
+    ctx.emit('traffic.ready');
+    return;
+  }
+  const metrics = ['独立访客','访问次数','页面浏览量','每次浏览页数','跳出率','平均访问时长'];
+  const format = (i,x) => i===3 ? x.toFixed(2) : i===4 ? percent(x) : i===5 ?
+    Math.floor(Math.round(x)/60)+'分'+String(Math.round(x)%60).padStart(2,'0')+'秒' : numbers(x);
+  const keys=Object.keys(dimensions);
+  let days=30, metric=0, compare=true, filters={}, series, counts;
+  const date = new Date();
+  const label = n => {
+    const d = new Date(date.getFullYear(),date.getMonth(),date.getDate()-days+n);
+    return (d.getMonth()+1)+'月'+d.getDate()+'日';
+  };
+  // Reproducible sample sessions. Each visitor belongs to one calendar day.
+  let seed=19786;
+  function random() {
+    seed=(1664525*seed+1013904223)>>>0;
+    return seed/4294967296;
+  }
+  const data=Array.from({length:180},(_,d)=>{
+    const n=Math.round((440+2.8*d)*(.84+random()*.32)*[1,1.14,1.03,1.08,1,.71,.68][d%7]*(d===169?1.45:1));
+    return Array.from({length:n},()=>{
+      const pick=()=>Math.floor(6*random()**1.56);
+      const views=random()<.36?1:2+Math.floor(random()*5);
+      return {source:pick(),page:pick(),region:pick(),device:pick(),
+        visitor:Math.floor(random()*n*2.6),views,seconds:views===1?0:Math.round(views*(20+random()*70))};
+    });
+  });
+  const summarize=([people,n,views,bounces,seconds])=>[people,n,views,views/(n||1),bounces/(n||1),seconds/(n||1)];
+  function compute(){
+    counts=Object.fromEntries(keys.map(k=>[k,Array(6).fill(0)]));
+    const active=Object.entries(filters);
+    const daily=data.slice(-days*2).map((sessions,i)=>{
+      const people=new Set();
+      let n=0,views=0,bounces=0,seconds=0;
+      for(const s of sessions){
+        if(!active.every(([k,v])=>s[k]===v))continue;
+        people.add(s.visitor);n++;views+=s.views;bounces+=Number(s.views===1);seconds+=s.seconds;
+        if(i>=days) for(const k of keys)counts[k][s[k]]++;
+      }
+      return [people.size,n,views,bounces,seconds];
+    });
+    series=[daily.slice(days),daily.slice(0,days)].map(rows=>({
+      total:summarize(rows.reduce((a,b)=>a.map((x,i)=>x+b[i]))), daily:rows.map(summarize)
+    }));
+  }
+  root.innerHTML=`<header>
+    <div class="brand"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="204" y1="16" x2="52" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#167DF5"/>
+      <stop offset="50%" stop-color="#1B4AC9"/>
+      <stop offset="100%" stop-color="#13237A"/>
+    </linearGradient>
+    <radialGradient id="backlight" cx="128" cy="126" r="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4AC2FF" stop-opacity="0.46"/>
+      <stop offset="58%" stop-color="#2779F5" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#13237A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="128" y1="16" x2="128" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8DD8FF" stop-opacity="0.45"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#081347" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="g3" x1="76" y1="-34" x2="180" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#87D8FF" stop-opacity="0.78"/>
+      <stop offset="100%" stop-color="#439DFF" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="g2" x1="76" y1="-34" x2="180" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DAF5FF" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#8AD4FF" stop-opacity="0.80"/>
+    </linearGradient>
+    <linearGradient id="g1" x1="76" y1="-34" x2="180" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#E2F4FF" stop-opacity="0.94"/>
+    </linearGradient>
+    <linearGradient id="spec" x1="68" y1="-35" x2="188" y2="35" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="50%" stop-color="#D4F0FF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.56"/>
+    </linearGradient>
+    <filter id="sh" x="0" y="0" width="256" height="256" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feOffset in="SourceAlpha" dx="0" dy="6" result="o1"/>
+      <feGaussianBlur in="o1" stdDeviation="5.5" result="b1"/>
+      <feFlood flood-color="#081652" flood-opacity="0.36" result="c1"/>
+      <feComposite in="c1" in2="b1" operator="in" result="s1"/>
+      <feMerge>
+        <feMergeNode in="s1"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <path id="sheet" d="M142 -31.31 L185 -7.69 Q199 0 185 7.69 L142 31.31 Q128 39 114 31.31 L71 7.69 Q57 0 71 -7.69 L114 -31.31 Q128 -39 142 -31.31 Z"/>
+  </defs>
+
+  <path d="M128 16 C180 16 202 16 221 35 C240 54 240 76 240 128 C240 180 240 202 221 221 C202 240 180 240 128 240 C76 240 54 240 35 221 C16 202 16 180 16 128 C16 76 16 54 35 35 C54 16 76 16 128 16 Z" fill="url(#bg)"/>
+  <path d="M128 16 C180 16 202 16 221 35 C240 54 240 76 240 128 C240 180 240 202 221 221 C202 240 180 240 128 240 C76 240 54 240 35 221 C16 202 16 180 16 128 C16 76 16 54 35 35 C54 16 76 16 128 16 Z" fill="url(#backlight)"/>
+  <path d="M128 17 C179.5 17 201.3 17 220.2 35.8 C239 54.7 239 76.5 239 128 C239 179.5 239 201.3 220.2 220.2 C201.3 239 179.5 239 128 239 C76.5 239 54.7 239 35.8 220.2 C17 201.3 17 179.5 17 128 C17 76.5 17 54.7 35.8 35.8 C54.7 17 76.5 17 128 17 Z" stroke="url(#rim)" stroke-width="2"/>
+
+  <g filter="url(#sh)">
+    <use href="#sheet" transform="translate(128 159.82) scale(1.1236) translate(-128 0)" fill="url(#g3)" stroke="url(#spec)" stroke-width="1.5"/>
+  </g>
+  <g filter="url(#sh)">
+    <use href="#sheet" transform="translate(128 125.82) scale(1.06) translate(-128 0)" fill="url(#g2)" stroke="url(#spec)" stroke-width="1.5"/>
+  </g>
+  <g filter="url(#sh)">
+    <use href="#sheet" transform="translate(128 91.82) scale(1) translate(-128 0)" fill="url(#g1)" stroke="url(#spec)" stroke-width="1.5"/>
+  </g>
+</svg><h1>canvasdesk.demo</h1><span class="badge">模拟数据</span></div>
+    <div class="tools"><button id="compare"><svg viewBox="0 0 20 20"><path d="M3 6h14l-4-4M17 14H3l4 4"/></svg>对比上期</button>
+    <label><svg viewBox="0 0 20 20"><rect x="2" y="4" width="16" height="14" rx="3"/><path d="M2 9h16M6 2v4M14 2v4"/></svg>
+    <select aria-label="时间范围"><option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option></select></label></div>
+    </header><div class="trend"><div class="metrics"></div>
+    <div class="legend"><div class="keys"></div><div class="chipbar"></div><div class="period"></div></div><div class="plot" tabindex="0" role="img"></div></div>`;
+  const find=s=>root.querySelector(s);
+  const plot=find('.plot');
+  function draw(){
+    const w=plot.clientWidth, h=plot.clientHeight;
+    if(!w || !h) return;
+    const start=47, end=w-10, bottom=h-28;
+    const x=i=>start+(end-start)*i/(days-1);
+    const values=series.slice(0,compare?2:1).map(s=>s.daily.map(row=>row[metric]));
+    const peak=Math.max(...values.flat(),1);
+    const unit=10**Math.floor(Math.log10(peak/4));
+    const max=4*Math.ceil(peak/4/unit)*unit;
+    const y=v=>bottom-v*(bottom-14)/max;
+    const path=row=>row.map((v,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(v).toFixed(1)).join(' ');
+    const points=Math.min(days,Math.max(2,Math.floor((end-start)/88)));
+    const tick=v=>metric===5 ? Math.round(v)+'秒':metric===4?Math.round(v*100)+'%':Number(v.toPrecision(3));
+    plot.setAttribute('aria-label',metrics[metric]+'每日趋势，左右键查看每天数值');
+    plot.innerHTML=`<svg aria-hidden="true">
+      <defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#507dff" stop-opacity=".25"/><stop offset="1" stop-color="#507dff" stop-opacity=".015"/></linearGradient></defs>
+      ${Array.from({length:5},(_,i)=>`<path d="M${start} ${y(max*i/4)}H${end}" stroke="#e9edf5"/>
+        <text x="${start-9}" y="${y(max*i/4)+4}" text-anchor="end">${tick(max*i/4)}</text>`).join('')}
+      ${Array.from({length:points},(_,i)=>{
+        const day=Math.round(i*(days-1)/(points-1));
+        return `<text x="${x(day)}" y="${h-5}" text-anchor="${i===points-1?'end':'middle'}">${label(day)}</text>`;
+      }).join('')}
+      <path d="${path(values[0])}V${bottom}H${start}Z" fill="url(#area)"/>
+      ${compare?`<path d="${path(values[1])}" stroke="#acb9d3" stroke-width="2" fill="none" stroke-dasharray="5 5"/>`:''}
+      <path d="${path(values[0])}" stroke="#4065f2" stroke-width="2.6" stroke-linejoin="round" fill="none"/>
+      <g id="cross"></g></svg><div class="tip" hidden></div>`;
+    let index=days-1;
+    const tip=find('.tip'),cross=find('#cross');
+    function inspect(i){
+      index=Math.max(0,Math.min(days-1,i));
+      const px=x(index);
+      cross.innerHTML=`<path d="M${px} 10V${bottom}" stroke="#8397c7" stroke-dasharray="3 3"/><circle cx="${px}" cy="${y(values[0][index])}" r="5" fill="#4065f2" stroke="white" stroke-width="2"/>`;
+      tip.innerHTML=metrics[metric]+'<br>'+values.map((row,j)=>label(index-days*j)+'　<b>'+format(metric,row[index])+'</b>').join('<br>');
+      tip.hidden=false;
+      tip.style.left=(px+tip.offsetWidth+12>w?Math.max(0,px-tip.offsetWidth-12):px+12)+'px';
+    }
+    plot.onpointermove=plot.onpointerdown=e=>inspect(Math.round(((e.clientX-plot.getBoundingClientRect().left)*w/plot.getBoundingClientRect().width-start)/(end-start)*(days-1)));
+    plot.onkeydown=e=>{if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();inspect(index+(e.key==='ArrowRight'?1:-1))}};
+    plot.onpointerleave=plot.onblur=()=>{tip.hidden=true;cross.innerHTML=''};
+  }
+  function paint(){
+    find('#compare').setAttribute('aria-pressed',compare);
+    const chips=find('.chipbar');
+    chips.replaceChildren();
+    for(const [key,i] of Object.entries(filters)){
+      const chip=document.createElement('button');
+      chip.textContent=title(key)+' · '+dimensions[key][i+1]+' ×';
+      chip.onclick=()=>toggle({key,index:i});
+      chips.append(chip);
+    }
+    if(chips.childElementCount>1){
+      const clear=document.createElement('button');
+      clear.textContent='清空筛选';clear.onclick=()=>{filters={};refresh()};chips.append(clear);
+    }
+    find('.metrics').innerHTML=metrics.map((name,i)=>{
+      const a=series[0].total[i],b=series[1].total[i],delta=b?Math.round((a-b)/b*1000)/1000:0;
+      const change=!b?'上期为零':delta===0?'持平':(delta>0?'↑ ':'↓ ')+percent(Math.abs(delta));
+      return `<button class="metric" aria-pressed="${metric===i}"><span>${name}</span><strong>${format(i,a)}</strong>
+        ${compare?`<small class="${!delta?'':(i===4?delta<0:delta>0)?'good':'bad'}">${change}</small>`:'<small aria-hidden="true">&nbsp;</small>'}</button>`;
+    }).join('');
+    root.querySelectorAll('.metric').forEach((btn,i)=>btn.onclick=()=>{metric=i;paint();root.querySelectorAll('.metric')[i].focus({preventScroll:true})});
+    find('.keys').innerHTML=`<span>${metrics[metric]}</span>${compare?'<span>上一周期</span>':''}`;
+    find('.period').textContent=`${label(0)} – ${label(days-1)}`;
+    draw();
+  }
+  function broadcast(){ctx.emit('traffic.ranks',{counts,filters})}
+  function refresh(){compute();paint();broadcast()}
+  function toggle({key,index}){
+    if(!keys.includes(key)||!Number.isInteger(index)||index<0||index>5)return;
+    if(filters[key]===index)delete filters[key];else filters[key]=index;
+    refresh();
+  }
+  find('select').onchange=e=>{days=Number(e.target.value);refresh()};
+  find('#compare').onclick=()=>{compare=!compare;paint()};
+  ctx.on('traffic.pick',toggle);
+  ctx.on('traffic.ready',broadcast);
+  refresh();
+  new ResizeObserver(draw).observe(plot);
+}
+</script>
+<script>
+const bus=new EventTarget();
+for(const panel of document.querySelectorAll('main section')){
+  render({
+    root:panel,
+    on:(event,fn)=>bus.addEventListener(event,e=>fn(e.detail)),
+    emit:(event,detail)=>bus.dispatchEvent(new CustomEvent(event,{detail}))
+  });
+}
+</script>
+</html>

@@ -1,0 +1,355 @@
+{
+  "version": "1.0",
+  "scope": "CanvasDesk 主搭建器。单文件可独立使用，标注扩展的入口只在挂载对应来源后出现。状态按每格描述的具体用法判断。基础类型表示职责，实际入口可能是控件、配置或组合。",
+  "priority": "先核对已挂载的扩展，未挂载时只用基础能力。先查现有设置，再找组合示例。缺少通用能力时扩展已有积木，只有职责全新且可以独立复用时才新增基础类型。",
+  "boundaries": [
+    "搭建画布时从「资源 → 附属组件管理」选择来源文件夹。选上级目录后逐项挂载，积木进入原分类。重开原入口自动检查已授权的来源目录，无法读取时沿用已校验副本。恢复基础版清除挂载记录并保留当前画布配置。挂载不会自动安装网关组件。",
+    "基础版没有外部依赖。开发高级积木先查本来源能力清单和 docs/EXTENSION_DEVELOPMENT.md。渲染实现由附属目录提供。进阶积木库统一提供透视、试算、多视图、图表、识别与流程。extensions/field-search.html 是独立样稿。",
+    "工作区中可从样式预览拖动「加入画布」或点击添加。项目设置的自定义值对页面公开，模板用 {{setting_year}}，沙箱按钮及代码块用 ctx.settings.year。不能存放凭据。",
+    "贴边只改变排版。连线要检查目标和实际执行逻辑，不能从线的名称推断功能。",
+    "保存样式只保留外观。组合复用应保留配置和内部关系，重新绑定外部数据与字段，不复制原始行、临时选择、密钥或权限。",
+    "读写分离。写入必须经过授权动作、人工确认和审计。离线演示不能代替后端执行结果。"
+  ],
+  "abilities": {
+    "join": ["拼接", "并排或上下贴合，共用外框"],
+    "embed": ["嵌入", "放入宿主预留的位置"],
+    "connect": ["连接", "传递数据、参数或事件"],
+    "extend": ["增强", "给原积木增加行为或表现"],
+    "pack": ["封装", "把配置与内部关系存成可复用单元"]
+  },
+  "states": {
+    "ready": ["已有", "主搭建器可按说明使用"],
+    "partial": ["有限", "只支持特定对象、预设或运行环境"],
+    "demo": ["仅样稿", "已在独立样稿演示，尚未接入主系统"],
+    "planned": ["待开发", "设计目标，尚无对应实现"],
+    "na": ["不适用", "由宿主或其他积木负责"]
+  },
+  "source": "prototypes/canvasdesk-builder-v1.html",
+  "extensionContract": {
+    "guide": "docs/EXTENSION_DEVELOPMENT.md",
+    "apiVersion": 1,
+    "manifest": "extensions/registry.json",
+    "native": "核对 capabilities 的 section、abilities、input、output、check、limit。通过签名和摘要校验才加载 runtime.modules。原生代码与宿主同权限。",
+    "sandbox": "按 items 的 kind、section、tier、file 与 sha256 核对通用包，后端执行须另行安装并授权。",
+    "symbols": ["readFolder", "loadRuntime", "prepareRuntime", "applySources", "restoreMounts"]
+  },
+  "extensionSymbols": {
+    "extensions/charts.js": ["renderLegacyChart"],
+    "extensions/views.js": ["renderDataViewBlock", "renderParamFormBlock", "computePivotMatrix", "renderPivotMatrixBlock"],
+    "extensions/workflow.js": ["renderAiDocExtractorBlock", "heuristicExtractEntity", "renderWorkflowStageBlock", "validateWorkflowTransition", "WORKFLOW_PRESETS"],
+    "extensions/workshop.js": ["registerWorkshop"]
+  },
+  "blocks": {
+    "container": {
+      "group": "布局", "name": "容器", "entry": "贴边容器", "runtime": "blockGroups",
+      "input": "相邻区块、方向、宽度比例", "output": "一组有序成员和布局",
+      "symbols": ["dockBlocks", "detachBlockFromGroup", "toggleGroupAxis"],
+      "abilities": {
+        "join": ["ready", "区块可左右或上下贴边，支持均分和拆出。"],
+        "embed": ["partial", "组内放同页区块，尚无任意多层嵌套。"],
+        "connect": ["na", "连线指向组内区块，整组不转发事件。"],
+        "extend": ["partial", "可调排列方向与比例，不能注入新布局算法。"],
+        "pack": ["planned", "可随页面保存，尚不能单独存成我的组合。"]
+      }
+    },
+    "button": {
+      "group": "交互", "name": "按钮", "entry": "按钮", "runtime": "toolbar.controls · button",
+      "input": "单击或双击、目标表、当前行和勾选记录", "output": "顺序执行的动作和临时计算结果",
+      "symbols": ["addToolbarControl", "runBoundAction", "runCustomButtonScript", "runWireSteps"],
+      "abilities": {
+        "join": ["partial", "可与输入框排在同一行，仍是两个控件。"],
+        "embed": ["ready", "放到工具栏左右区或更多菜单。"],
+        "connect": ["ready", "每个按钮独立绑定一张目标表，可按顺序检查、计算、提示、导出或转到已有流程。"],
+        "extend": ["ready", "可调样式或使用受限按钮脚本 run(ctx)。"],
+        "pack": ["ready", "动作步骤可另存为组合。自定义按钮 JS 可保存按钮脚本。跨页套用副本后核对目标，再保存画布。"]
+      }
+    },
+    "input": {
+      "group": "交互", "name": "输入", "entry": "搜索输入框、下拉筛选。参数试算表单需进阶积木库", "runtime": "toolbar.controls · search / select，param-form",
+      "input": "关键词、字段值或表单参数", "output": "搜索词、筛选条件或页面参数",
+      "symbols": ["renderToolbarBlock", "getFilteredRowsForTable", "renderParamFormBlock"],
+      "abilities": {
+        "join": ["demo", "字段下拉与搜索框共用边框仅见样稿。主系统可并排。"],
+        "embed": ["ready", "工具栏输入占左右区，不进入更多菜单。"],
+        "connect": ["partial", "搜索可指定列或全部字段，支持实时输入、回车提交。不同表的搜索框可单向或双向传值，下拉按选定字段筛选。"],
+        "extend": ["partial", "支持宽度、占位词等设置。可搜字段清单仅见样稿。"],
+        "pack": ["ready", "蓝色连线可另存为连接模板。筛选、搜索及输入同步在其他页面重新选表和控件。"]
+      }
+    },
+    "value": {
+      "group": "展示", "name": "值显示", "entry": "值显示、指标卡组", "runtime": "kpi-group · cards",
+      "input": "筛选结果、指标口径", "output": "条数、合计或比例",
+      "symbols": ["renderKpiBlock", "getFilteredRowsForTable"],
+      "abilities": {
+        "join": ["ready", "卡片组可与表格或图表贴边。"],
+        "embed": ["ready", "同一指标卡组容纳多张卡片。"],
+        "connect": ["ready", "按目标表筛选结果重算命中条数。"],
+        "extend": ["partial", "可调字号和颜色，部分合计依赖预设字段。"],
+        "pack": ["partial", "提供单值和指标卡组预设，尚不能另存任意卡组。"]
+      }
+    },
+    "record": {
+      "group": "展示", "name": "记录视图", "entry": "数据表格、实体详情。多视图集合需进阶积木库", "runtime": "fin-grid / data-view / detail-inspector",
+      "input": "数据源、列定义和筛选条件", "output": "可见记录、活跃行、勾选集合",
+      "symbols": ["makeTableConfig", "renderTableBlock", "fgEditCell", "fieldGrid", "fieldGridTools", "fieldRowGrip", "gridSettings", "getFilteredRowsForTable", "openFieldDlg", "renderDetailInspectorBlock", "renderDataViewBlock"],
+      "abilities": {
+        "join": ["ready", "表格可与独立工具栏、详情或卡组贴边。"],
+        "embed": ["partial", "内置项目台账的可编辑列与配置表共用单元格编辑器。配置表先改草稿，项目模型的业务行仍走原有编辑入口。"],
+        "connect": ["partial", "建表先选源，筛选和选行可联动。同页空表后接源待开发。"],
+        "extend": ["ready", "支持冻结列、调整列序、公式列和表尾聚合。搭建时可直接设置表格功能。字段配置表可展开、拖动排序和设置本机显示偏好。"],
+        "pack": ["demo", "常用台账换表复用仅见样稿。主系统有预设外观和页面模板。"]
+      }
+    },
+    "chart": {
+      "group": "展示", "name": "图表", "entry": "排名条形图、迷你图表。另 9 种图表需进阶积木库", "runtime": "chart-deck / mini-chart",
+      "input": "目标表结果、维度与指标", "output": "趋势、比较或分布图",
+      "symbols": ["renderChartDeckBlock", "renderMiniChartBlock", "FINANCIAL_CHART_TEMPLATES", "renderLegacyChart"],
+      "abilities": {
+        "join": ["ready", "图表可与同页卡组、表格并排或上下排列。"],
+        "embed": ["planned", "迷你图表是区块，单元格内任意嵌图待开发。"],
+        "connect": ["ready", "指定目标表后随筛选重绘，须核对图形所用字段。"],
+        "extend": ["partial", "可切换内置图形，特殊画法另用自定义代码块。"],
+        "pack": ["partial", "可复用图表库预设，不能把任意联动组存为图表模板。"]
+      }
+    },
+    "read": {
+      "group": "数据读取", "name": "读取", "entry": "数据读取、资源中的数据源与通用数据连接器。附属组件管理只控制本地来源", "runtime": "read-table → fin-grid.config.dataSourceId",
+      "input": "已配置的数据源引用", "output": "列定义和记录",
+      "symbols": ["renderBlockLibrary", "renderDataSourceDlg", "refreshDataSourceFromBackend", "openMountManager", "readFolders", "applySources"],
+      "abilities": {
+        "join": ["na", "数据源引用没有画布外框。"],
+        "embed": ["partial", "表格配置可引用来源，读取尚无独立输出节点。"],
+        "connect": ["partial", "从数据读取添加时直接生成绑定表，不能向空表拉线接源。"],
+        "extend": ["partial", "本地样例可离线用，可编程适配器运行需要网关。"],
+        "pack": ["partial", "可复用已登记来源。引用与适配器由资源管理。"]
+      }
+    },
+    "compute": {
+      "group": "计算", "name": "运算", "entry": "公式运算。透视热力矩阵需进阶积木库", "runtime": "fin-grid.config.formulaCols / pivot-matrix",
+      "input": "当前行字段或筛选后的记录集", "output": "计算列或分组汇总",
+      "symbols": ["openFormulaDlg", "evalSafeFormula", "computePivotMatrix", "renderPivotMatrixBlock"],
+      "abilities": {
+        "join": ["partial", "透视矩阵可贴边，单条公式不占独立区块。"],
+        "embed": ["ready", "在目标表增加公式列或配置列聚合。"],
+        "connect": ["ready", "公式读当前行，透视矩阵读取目标表筛选结果。"],
+        "extend": ["partial", "公式只用白名单表达式，专业算法通过受控服务扩展。"],
+        "pack": ["partial", "公式跟随表格配置，独立公式组合库待开发。"]
+      }
+    },
+    "trigger": {
+      "group": "流程编排", "name": "触发", "entry": "点击触发", "runtime": "toolbar.controls · button → links.steps",
+      "input": "用户点击", "output": "启动已绑定动作",
+      "symbols": ["renderBlockLibrary", "runBoundAction"],
+      "abilities": {
+        "join": ["na", "由承载点击的按钮决定外观。"],
+        "embed": ["ready", "点击触发通过工具栏按钮承载。"],
+        "connect": ["partial", "动作线由单击或双击触发。筛选和输入同步只传值，不能触发写入。"],
+        "extend": ["partial", "项目中可运行绑定的流程并传入选中行同名字段。项目中心和独立副本支持间隔、每日及每周调度。"],
+        "pack": ["partial", "保存项目流程后可绑定到多个按钮。定时触发限不写业务数据的内部统计。"]
+      }
+    },
+    "branch": {
+      "group": "流程编排", "name": "分支", "entry": "条件分支", "runtime": "toolbar.controls · customJs",
+      "input": "勾选集合和判断条件", "output": "选中或未选中的处理结果",
+      "symbols": ["renderBlockLibrary", "runCustomButtonScript", "buildButtonScriptSrcdoc"],
+      "abilities": {
+        "join": ["na", "分支由脚本执行，不占布局位置。"],
+        "embed": ["ready", "检查勾选逻辑放在工具栏按钮脚本内。"],
+        "connect": ["partial", "按钮脚本可读取勾选记录。项目条件节点可继续、向前跳步或结束。"],
+        "extend": ["partial", "可在受限脚本中增加判断，写操作仍需授权。"],
+        "pack": ["partial", "条件随项目流程保存和发布，按顺序排列，不支持循环。"]
+      }
+    },
+    "wait": {
+      "group": "流程编排", "name": "等待", "entry": "等待人工确认。流程阶段推进需进阶积木库", "runtime": "wait / workflow-stage",
+      "input": "勾选状态，扩展可读取当前行与必办项", "output": "当前页临时确认状态，扩展可提交阶段变更请求",
+      "symbols": ["renderWaitBlock", "renderWorkflowStageBlock", "validateWorkflowTransition", "WORKFLOW_PRESETS"],
+      "abilities": {
+        "join": ["ready", "确认框或流程阶段区块可与详情或表格贴边。"],
+        "embed": ["ready", "扩展的必办清单放在流程阶段区块内。"],
+        "connect": ["partial", "基础确认不触发动作。扩展跟随活跃行，提交前核对对象。"],
+        "extend": ["partial", "可切换流程预设。离线只演示状态变化，持久化需网关。"],
+        "pack": ["partial", "项目流程的人工复核节点可跨会话等待，复核后按发起时的版本继续。离线确认仅在页面有效。"]
+      }
+    },
+    "command": {
+      "group": "执行动作", "name": "命令", "entry": "导出 CSV、复制摘要、按钮动作", "runtime": "toolbar.controls · action",
+      "input": "动作标识、目标表、授权参数", "output": "文件、摘要或执行回执",
+      "symbols": ["runBoundAction", "commitWriteAction"],
+      "abilities": {
+        "join": ["na", "命令本身没有边框，由按钮负责展示。"],
+        "embed": ["ready", "可将内置命令绑定到工具栏按钮。项目和独立包还可绑定系统管理动作，写入由宿主表单确认。"],
+        "connect": ["partial", "导出按筛选结果取行，不能当作仅导出勾选行。"],
+        "extend": ["partial", "项目流程可插入、拖动公式、已保存的代码和已启用动作，AI 可提议调整处理步骤。文档复核前仅限本地计算，追加记录需权限、版本校验和人工确认。"],
+        "pack": ["partial", "可保存和复用动作步骤及映射，权限仍由目标项目检查。"]
+      }
+    }
+  },
+  "examples": {
+    "document-intake": {
+      "title": "Word 提取、人工复核与登记", "status": "ready",
+      "blocks": ["input","compute","command","record"], "abilities": ["connect","pack"],
+      "recipe": "先在 AI 编排中生成字段映射，确认后复用文档读取、要素提取、复核与台账写入。",
+      "steps": ["在本机项目的流程编排打开 AI 编排，选择文档，描述目标和必填列或直接试用发行样例。", "双击修订文档标签或单位，拖动行首手柄排序。可在添加字段旁设置或展开表格。已有表的列定义只读。可选「添加处理步骤」，用公式 [amount] * 10000 输出规模万元。核对后保存并导入文字型 Word 或粘贴正文送审。", "对照原文取值修正缺项，再确认入库。可把流程按钮和台账添加到画布。"],
+      "check": "样例的发行规模为 12,000 万元时，复核值应为 1.2 亿元，添加示例公式后参考结果为 12000。缺少起息日无法入库。复核通过仅增加一行，驳回不写入。",
+      "limit": "单次复核一条记录。默认本地匹配，不做扫描件 OCR。外发正文须另行授权。团队模式禁止发起人自审。"
+    },
+    "compare-service": {
+      "title": "用现成动作核对差额并生成说明", "status": "ready",
+      "blocks": ["input","compute","branch","command"], "abilities": ["connect","pack"],
+      "recipe": "先查已启用动作。把必填检查、条件、差额核对和文本套用串成项目流程，只绑定字段。",
+      "steps": ["保存项目，在组件管理挂载进阶库并确认启用通用指标分析与导出 v1.1.0。", "在流程编排打开差额核对示例，检查实际、计划、容差与模板的映射，保存流程。", "运行并确认授权。将实际从 102 改为 103 再运行，核对两次记录。"],
+      "check": "计划 100，容差 2。第一次差额 2，在容差内。第二次差额 3，超出容差。缺少必填值时不生成说明。",
+      "limit": "服务节点需要项目后端与人工确认，不能直接定时。仅有接口说明不代表已启用。"
+    },
+    "portable-code": {
+      "title": "复用并独立运行代码积木", "status": "ready",
+      "blocks": ["value","compute"], "abilities": ["extend","pack"],
+      "recipe": "自定义积木界面在浏览器展示结果，Python 后端按已保存版本执行。",
+      "steps": ["在空白代码块定义 Python 函数 def handle(payload, ctx): return payload['amount'] * 2。", "在前端点击事件中调用 await ctx.runServer({amount:21})，显示返回值。存为通用积木模板，在另一页从我的代码模板添加副本并保存画布。", "发布版本，下载并解压独立运行包。按包内 README 启动，确认后运行。"],
+      "check": "返回 42。取消时不发请求。修改开发页不改变已发布版本。",
+      "limit": "双击 HTML 时可保存模板，无法运行 Python。仅运行可信代码，外部服务和共用原库另行配置。"
+    },
+    "wire-ratio": {
+      "title": "选中记录后试算使用率", "status": "ready",
+      "blocks": ["input","record","button","compute","command"], "abilities": ["connect","extend","pack"],
+      "recipe": "在台账工具栏分别设置搜索框的数据连接和试算按钮的动作连接。",
+      "steps": ["进入搭建画布，点底部连线。点搜索框，匹配字段选项目名称，按回车提交。", "点按钮并选择台账，添加检查当前行、计算字段和显示提示。公式填 ROUND([actual] / [budget] * 100, 1)，结果字段填 ratio，提示填使用率 [ratio]%。", "另存为组合，应用后保存画布。点击一条有金额的记录，再点试算按钮。"],
+      "check": "未选行时中止。实际金额为 6、计划金额为 21.5 时显示 27.9%。在另一页打开组合、交互与流程、动作组合即可复用。",
+      "limit": "按当前行计算，不会自动写回。计算值仅在本次动作中有效，换表后需核对字段。"
+    },
+    "project-model": {
+      "title": "建立模型与大台账", "status": "ready",
+      "blocks": ["read","record","input","command"], "abilities": ["connect","pack"],
+      "recipe": "项目数据模型定义字段后，导入 CSV 并加入画布。表格在服务端筛选、排序、分页和汇总。",
+      "steps": ["在数据模型中建立名称、分类和金额三列。", "导入超过 500 行的测试文件，加入画布并搜索末行。", "保存视图并导出 Excel。"],
+      "check": "筛选总数、金额合计和导出记录一致。",
+      "limit": "勾选、图表和前端公式按页。批量导入限 10 万行及 16 MB 的请求体，个人视图留在当前浏览器。"
+    },
+    "document-review": {
+      "title": "文档提取、复核与留痕", "status": "partial",
+      "blocks": ["record", "compute"], "abilities": ["connect", "extend", "pack"],
+      "recipe": "挂载进阶积木库，选择文档与流程。文字可用本地规则，已配置的项目可经确认调用 AI。开启逐步留痕即可复核字段和公式。",
+      "steps": ["将识别积木关联到项目台账，导入含正文或两列表格的 DOCX 或粘贴文本。", "提取后对照原文核对规模和单位。使用 [actual] / [budget] * 100，确认后保存流程记录。", "查看记录，对照提取值、复核值与结果。新建主台账行另行确认。"],
+      "check": "计划 80、落地 20 时结果为 25。计划为 0 时提示核对除数。",
+      "limit": "DOCX 解析、AI 和持久记录需要项目后端。扫描件需另外做 OCR。记录保存字段和计算快照，不保存原始文档。"
+    },
+    "field-search": {
+      "title": "字段搜索（下拉菜单＋搜索框）", "status": "demo",
+      "blocks": ["input", "record"], "abilities": ["join", "connect"],
+      "recipe": "用下拉菜单做字段选择，输入框提供关键词，两者共同生成一条搜索条件。",
+      "steps": ["从允许搜索的字段中选一列。字段设置只管理搜索范围，不改表格列的显隐。", "保持关键词不变，切换字段后重新匹配。清空关键词恢复全部记录。"],
+      "check": "独立样稿中搜索「星河」，全部可搜字段命中 3 条，项目名称 2 条，负责团队 1 条。切换拼接外观不改变结果。",
+      "limit": "主搭建器现有下拉按值过滤，无法直接指定搜索列。只借用交互设计。"
+    },
+    "query-ledger": {
+      "title": "检索、统计与导出", "status": "ready",
+      "blocks": ["read", "record", "input", "value", "button", "trigger", "command"], "abilities": ["embed", "connect"],
+      "recipe": "交互工具栏和命中条数卡指向同一张表。导出取筛选结果，点击触发可清空筛选。",
+      "steps": ["从数据读取选择通用项目台账。添加「组合 → 交互工具栏」和「积木 → 展示 → 值显示」。", "将搜索框、导出按钮和命中条数卡的目标设为这张表。按需加下拉筛选，指定业务分类字段。", "添加「流程编排 → 点击触发」，保留清空筛选动作。退出编辑后试用。"],
+      "check": "输入不存在的关键词，命中数变为 0。清空后恢复总条数。筛选后导出，CSV 数据行数等于命中数。",
+      "limit": "逐个核对目标。整条工具栏连到表格会改写其全部控件的目标。"
+    },
+    "mount-pivot": {
+      "title": "给台账添加可卸载的透视矩阵", "status": "ready",
+      "blocks": ["read", "record", "compute"], "abilities": ["connect", "extend"],
+      "recipe": "挂载进阶积木库，让透视热力矩阵按团队和分类汇总目标台账。",
+      "steps": ["打开通用项目台账，进入搭建画布。", "在「资源 → 附属组件管理」选择 extensions 文件夹。", "从「组合 → 计算与展示」添加透视热力矩阵，核对目标表。"],
+      "check": "取消挂载后，分类中不再列出矩阵，画布原位保留提示。重新挂载后矩阵恢复。",
+      "limit": "旧副本需关联一次原目录。权限到期可点「授权并检查」。目标台账需要相应的分组字段和数值字段。"
+    },
+    "table-detail": {
+      "title": "表格旁显示当前行详情", "status": "ready",
+      "blocks": ["container", "record"], "abilities": ["join", "connect"],
+      "recipe": "把实体详情贴到表格右侧，单独设置详情的目标表。",
+      "steps": ["添加数据表格和实体详情，选择贴边容器并左右排列。", "将详情关联到目标表，依次单击两个不同的记录行。"],
+      "check": "详情随活跃行变化。拆开贴边组后，再换一行，详情仍然联动。",
+      "limit": "活跃行与批量勾选集合用途不同。没有活跃行时应留意首行回退。"
+    },
+    "chart-summary": {
+      "title": "筛选后同步图表和指标卡", "status": "ready",
+      "blocks": ["record", "input", "chart", "value"], "abilities": ["connect"],
+      "recipe": "图表和指标卡共用目标表的筛选结果，无需各自再发一次查询。",
+      "steps": ["用通用项目台账，添加下拉筛选、指标卡组和迷你图表，统一目标表。", "下拉选择一个业务分类，对比筛选前后的分组汇总和命中数。"],
+      "check": "命中数与目标表结果行数一致，分组值只统计当前结果。",
+      "limit": "换表先检查分组字段和指标口径。其他图表模板可能要求专用字段。"
+    },
+    "difference": {
+      "title": "添加计划与实际差额列", "status": "ready",
+      "blocks": ["record", "compute"], "abilities": ["embed", "extend"],
+      "recipe": "逐行差额用公式列 [budget] - [actual]。先确认字段存在且单位相同。",
+      "steps": ["选中包含数值字段 budget 和 actual 的表，打开「计算 → 公式运算」。", "输入 [budget] - [actual]，命名为「待完成规模」。将单位改为原表的规模单位或留空，核对前三行预览后添加。"],
+      "check": "计划为 100、实际为 70 时显示 30。实际为 120 时显示 -20。",
+      "limit": "示例假设两列均有值。缺失值如何处理需先明确。不要把跨行汇总写成行公式。"
+    },
+    "selection-check": {
+      "title": "点击后检查是否勾选", "status": "ready",
+      "blocks": ["button", "trigger", "branch", "record"], "abilities": ["embed", "connect", "extend"],
+      "recipe": "按钮脚本检查 ctx.selectedRows.length，未勾选先提示并返回，有勾选只提示数量。",
+      "steps": ["从「流程编排 → 条件分支」加入检查勾选按钮，绑定目标表。", "退出编辑，分别在未勾选和勾选两条记录时点击按钮。"],
+      "check": "第一次提示先勾选，第二次提示 2 条。两次均不写数据。",
+      "limit": "这是按钮脚本预设，不能当成独立的可视化分支引擎。"
+    },
+    "scheduled-code": {
+      "title": "后台定时检查字段缺失", "status": "ready",
+      "blocks": ["trigger", "record", "compute"], "abilities": ["connect", "extend", "pack"],
+      "recipe": "台账统计和页面 Python 积木共用一个流程，通过按钮或定时计划发起。",
+      "steps": ["保存 Python 后端 def handle(payload, ctx): return {'okCount': payload['missing'] == 0} 和画布。", "在流程添加台账统计，填写字段键，勾选统计缺失值，输出 missing。选择已保存的页面 Python 积木。", "手动运行后发布副本。在独立包的流程与待办中打开运行设置，确认时间。"],
+      "check": "输入一条空值，定时结果 missing 为 1 且 okCount 为假。暂停后不再新增定时记录。",
+      "limit": "定时限本地只读统计与纯计算。独立包需后台保持运行。共用原库由项目中心调度。"
+    },
+    "review-flow": {
+      "title": "计算预算使用率后交给另一位成员复核", "status": "partial",
+      "blocks": ["button", "trigger", "compute", "branch", "wait", "command"], "abilities": ["connect", "extend", "pack"],
+      "recipe": "项目流程依次使用计算、条件、复核和记录。低于 80% 跳过复核。可将记录结果替换为最后一步按键写入数据模型。",
+      "steps": ["保存为本机项目。打开流程编排，点击使用复核示例并保存。", "添加到画布并保存开发版。用 86 和 100 运行，在流程与待办中复核。再改为 23 和 100 运行。"],
+      "check": "第一次挂起，复核后完成。第二次直接完成。团队项目禁止本人复核或重复复核。",
+      "limit": "需要本机项目服务。团队按项目授权。定时支持内部统计及纯计算，外发和写入需手动确认。"
+    },
+    "stage-check": {
+      "title": "完成清单后再推进阶段", "status": "partial",
+      "blocks": ["record", "wait", "command"], "abilities": ["embed", "connect"],
+      "recipe": "挂载进阶积木库，用流程阶段区块跟随活跃行，按必办项校验能否进入下一阶段。",
+      "steps": ["在离线样例表旁加入流程阶段推进，核对目标表、当前行、状态字段与阶段。", "在有必办项的阶段留一项未选，检查阻止推进。补齐后再验证可推进状态。"],
+      "check": "未完成清单时无法推进。切换记录后，当前对象和清单必须重新核对。",
+      "limit": "只在虚构数据上演示。持续等待、跨会话恢复、正式授权与审计不可从离线演示推断。"
+    },
+    "system-page": {
+      "title": "维护用户组与投组授权", "status": "ready",
+      "blocks": ["input", "record", "button", "command"], "abilities": ["connect", "pack"],
+      "recipe": "在本机项目打开系统管理，从管理页模板新建，复用工具栏和标准表格。",
+      "steps": ["在团队项目用管理员账号添加用户，再建立用户组。", "新建用户组模板页，选中成员组后点调整用户组。投组授权与数据范围在系统管理中独立指定。", "代码积木可用 await ctx.system.currentUser()、await ctx.system.can('biz.review')、await ctx.system.portfolios.list() 和 await ctx.system.parameters.list()，管理表单用 await ctx.system.open('groups')。"],
+      "check": "管理员可以更新分组，普通成员只能读取获准的投组记录。导出、写入和流程权限在后台检查。",
+      "limit": "单文件 HTML 没有团队服务。页面显隐不限制模型访问。投组过滤仅支持已指定文本字段的自建模型，普通成员不能运行涉及该模型的共享流程。"
+    },
+    "custom-view": {
+      "title": "用代码补充特殊展示", "status": "partial",
+      "blocks": ["record", "value", "compute"], "abilities": ["extend", "pack"],
+      "recipe": "优先看值显示和公式列。确有额外展示需求时，自定义积木只用 ctx.rows 计算并在 ctx.root 呈现。",
+      "steps": ["例如需要同时标出正差额、负差额和缺数三类记录。先核对字段和空值口径。", "使用「代码 → 空白代码块」，关联目标表，按当前筛选结果计算。确认后选「存为通用积木模板」。"],
+      "check": "无记录和缺字段都有明确提示。换到另一页复用时，检查目标表和字段，再核对三类数量之和。",
+      "limit": "代码模板可跨页复用。独立运行包执行页面中已保存的版本代码。ctx.runServer 需要项目或独立后台、权限与确认。"
+    },
+    "favorite-ledger": {
+      "title": "常用台账换表复用", "status": "demo",
+      "blocks": ["input", "compute", "record"], "abilities": ["join", "embed", "pack"],
+      "recipe": "把字段搜索、表格、命中合计和默认样式保存为一份配置，再套到同结构的新表。",
+      "steps": ["在独立样稿的台账 A 中设置可搜字段、拼接外观与合计显示。点击保存为常用组合。", "应用到台账 B，比较设置，再单独修改 B。"],
+      "check": "B 使用自己的数据，保留保存时的外观和可搜范围，不带入 A 的临时关键词。修改 B 不影响 A。",
+      "limit": "样稿仅在当前页面暂存一套配置。刷新后清空，主系统尚无通用选区封装。"
+    },
+    "unbound-table": {
+      "title": "先排空表，再拉线接源", "status": "planned",
+      "blocks": ["read", "record", "container"], "abilities": ["connect"],
+      "recipe": "未绑定时只呈现表格样式，接源后读取列定义，重新匹配字段时保留布局。",
+      "steps": ["设计中应区分未连接、连接失败和已连接但无记录三种状态。", "接入前禁用数据操作。断开时移除来源与旧数据，保留外观。"],
+      "check": "断开后不出现旧数据或默认样例，重新连接能提示缺失字段。",
+      "limit": "主搭建器当前要求先选数据源，缺少来源时部分路径回退到示例表。不能仅移除建表校验。"
+    }
+  },
+  "generation": {
+    "formula": {"focus": {"record": "extend", "compute": "embed"}, "examples": ["difference"]},
+    "button_js": {"focus": {"button": "connect", "input": "connect", "trigger": "connect", "branch": "embed", "command": "connect"}, "examples": ["selection-check", "query-ledger"]},
+    "block_code": {"focus": {"container": "join", "input": "connect", "value": "connect", "chart": "connect", "compute": "connect", "record": "connect"}, "examples": ["chart-summary", "compare-service", "document-intake", "custom-view", "field-search", "system-page"]}
+  }
+}

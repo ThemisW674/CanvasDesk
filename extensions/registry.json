@@ -1,0 +1,589 @@
+{
+  "schemaVersion": "1.0",
+  "registryId": "canvasdesk_advanced",
+  "name": "进阶积木库",
+  "description": "图表与分析、文档与流程、数据接入、业务积木和代码示例。",
+  "presets": {
+    "calculator": {
+      "name": "交互式参数/指标试算器",
+      "desc": "读取左侧参数滑块(ctx.state)与实时表行(ctx.rows)，动态测算加权指数与达标项目",
+      "defaultSpan": 8,
+      "height": 245,
+      "html": "<div class=\"calc-wrap\">\n  <div class=\"calc-head\">\n    <b>⚡ 沙箱自定义试算器（实时联动参数滑块 + 表格筛选）</b>\n    <button type=\"button\" class=\"cbtn\" id=\"copyBtn\">调用授权动作：复制摘要</button>\n  </div>\n  <div class=\"calc-grid\" id=\"metrics\"></div>\n  <div class=\"calc-foot\" id=\"topList\"></div>\n</div>",
+      "css": ".calc-wrap{display:grid;gap:8px;padding:4px}\n.calc-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}\n.cbtn{height:26px;padding:0 10px;border-radius:6px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent);cursor:pointer;font-size:11.5px;font-weight:600}\n.cbtn:hover{background:var(--accent);color:#fff}\n.calc-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}\n.card{padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface-alt);display:grid;gap:2px}\n.card span{font-size:11px;color:var(--muted)}\n.card b{font-size:17px;color:var(--accent)}\n.card.good b{color:var(--good)} .card.warn b{color:var(--warn)} .card.purple b{color:var(--purple)}\n.calc-foot{display:flex;gap:6px;flex-wrap:wrap;font-size:11.5px}\n.pill{padding:3px 8px;border-radius:999px;background:var(--surface-alt);border:1px solid var(--line)}",
+      "js": "function render(ctx) {\n  const shiftDelta = Number(ctx.state.shiftDelta ?? 10);\n  const minBudget = Number(ctx.state.minBudget ?? 0);\n  const targetRatio = Number(ctx.state.targetRatio ?? 30);\n  const rows = ctx.rows.filter(r => (Number(r.budget ?? r.amount) || 0) >= minBudget);\n  const sumBudget = rows.reduce((s, r) => s + (Number(r.budget ?? r.amount) || 0), 0);\n  const sumActual = rows.reduce((s, r) => s + (Number(r.actual ?? r.own) || 0), 0);\n  const wMetric = sumBudget\n    ? rows.reduce((s, r) => s + ((Number(r.metric ?? r.rate) || 0) + shiftDelta / 100) * (Number(r.budget ?? r.amount) || 0), 0) / sumBudget\n    : 0;\n  const estOutput = sumActual * (wMetric / 100) * 100;\n  const hitShare = rows.filter(r => ((Number(r.actual ?? r.own) || 0) / (Number(r.budget ?? r.amount) || 1)) * 100 >= targetRatio);\n\n  ctx.root.querySelector('#metrics').innerHTML = [\n    ['符合规模门槛', rows.length + ' 条', ''],\n    ['模拟加权指数 (' + (shiftDelta >= 0 ? '+' : '') + shiftDelta + 'Δ)', wMetric.toFixed(2) + '%', 'good'],\n    ['模拟综合产出值', estOutput.toFixed(1), 'warn'],\n    ['落地率 ≥ ' + targetRatio + '%', hitShare.length + ' 条', 'purple']\n  ].map(([k, v, cls]) => '<div class=\"card ' + cls + '\"><span>' + ctx.escapeHtml(k) + '</span><b>' + ctx.escapeHtml(v) + '</b></div>').join('');\n\n  ctx.root.querySelector('#topList').innerHTML =\n    '<span class=\"pill\">已勾选：<b>' + ctx.selectedRows.length + '</b> 条</span>' +\n    hitShare.slice(0, 4).map(r => '<span class=\"pill\">' + ctx.escapeHtml(r.name || r.team || r.id) + ' · ' + ((Number(r.metric ?? r.rate)||0) + shiftDelta/100).toFixed(2) + '%</span>').join('');\n\n  const btn = ctx.root.querySelector('#copyBtn');\n  btn.onclick = () => ctx.runAction('copySummary');\n}"
+    },
+    "curve_svg": {
+      "allowActions": [
+        "copySummary"
+      ],
+      "name": "SVG 周期对比曲线块",
+      "desc": "纯 JS 根据绑定数据按周期(Q1–Q4)聚合均值，绘制带参考基线虚线的交互式 SVG 曲线",
+      "defaultSpan": 6,
+      "height": 230,
+      "html": "<div class=\"cv-wrap\"><div class=\"cv-h\"><b>📈 自定义 SVG 周期对比曲线（纯代码实时绘制）</b><span id=\"cvInfo\"></span></div><div id=\"cvSvg\"></div></div>",
+      "css": ".cv-wrap{display:grid;gap:6px;padding:4px}.cv-h{display:flex;justify-content:space-between;font-size:12px}.cv-h span{color:var(--muted)}svg{width:100%;height:175px;display:block;border:1px solid var(--line);border-radius:8px;background:var(--surface-alt)}",
+      "js": "function render(ctx) {\n  const cycles = ['Q1', 'Q2', 'Q3', 'Q4'];\n  const pts = cycles.map(c => {\n    const arr = ctx.rows.filter(r => (r.cycle || r.term) === c && Number.isFinite(Number(r.metric ?? r.rate)));\n    const avg = arr.length ? arr.reduce((s, r) => s + Number(r.metric ?? r.rate), 0) / arr.length : null;\n    const bAvg = arr.length ? arr.reduce((s, r) => s + (Number(r.baseline ?? r.bench) || 2.2), 0) / arr.length : null;\n    return { t: c, n: arr.length, avg, bAvg };\n  });\n  const vals = pts.flatMap(p => [p.avg, p.bAvg]).filter(v => v != null);\n  const minV = vals.length ? Math.min(...vals) - 0.15 : 1.8;\n  const maxV = vals.length ? Math.max(...vals) + 0.15 : 3.0;\n  const W = 460, H = 170, padL = 42, padR = 20, padT = 18, padB = 26;\n  const xOf = i => padL + (i / (cycles.length - 1)) * (W - padL - padR);\n  const yOf = v => padT + (1 - (v - minV) / Math.max(0.01, maxV - minV)) * (H - padT - padB);\n  const pathOf = key => pts.map((p, i) => p[key] == null ? null : (xOf(i).toFixed(1) + ',' + yOf(p[key]).toFixed(1))).filter(Boolean).join(' ');\n  ctx.root.querySelector('#cvInfo').textContent = '有效样本 ' + ctx.rows.length + ' 条（虚线=基线）';\n  ctx.root.querySelector('#cvSvg').innerHTML =\n    '<svg viewBox=\"0 0 ' + W + ' ' + H + '\">' +\n    '<polyline fill=\"none\" stroke=\"var(--muted)\" stroke-width=\"1.6\" stroke-dasharray=\"5 4\" points=\"' + pathOf('bAvg') + '\"/>' +\n    '<polyline fill=\"none\" stroke=\"var(--accent)\" stroke-width=\"2.5\" points=\"' + pathOf('avg') + '\"/>' +\n    pts.map((p, i) => {\n      const x = xOf(i);\n      const y = p.avg != null ? yOf(p.avg) : H - padB;\n      return '<text x=\"' + x + '\" y=\"' + (H - 8) + '\" text-anchor=\"middle\" font-size=\"11\" fill=\"var(--muted)\">' + p.t + ' (' + p.n + ')</text>' +\n        (p.avg != null ? '<circle cx=\"' + x + '\" cy=\"' + y + '\" r=\"4.5\" fill=\"var(--accent)\"/><text x=\"' + x + '\" y=\"' + (y - 9) + '\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"700\" fill=\"var(--ink)\">' + p.avg.toFixed(2) + '%</text>' : '');\n    }).join('') +\n    '</svg>';\n}"
+    },
+    "mini_kanban": {
+      "name": "交互式状态看板块",
+      "desc": "按状态自动分组渲染卡片，点击任意卡片回写 pageState 联动其它积木",
+      "defaultSpan": 6,
+      "height": 240,
+      "html": "<div class=\"kb-wrap\"><div class=\"kb-h\"><b>🗂 自定义代码看板（点击卡片联动页面状态）</b><span id=\"kbFocus\"></span></div><div class=\"kb-cols\" id=\"kbCols\"></div></div>",
+      "css": ".kb-wrap{display:grid;gap:7px;padding:3px}.kb-h{display:flex;justify-content:space-between;font-size:12px}.kb-h span{color:var(--accent);font-weight:600}.kb-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:7px}.col{border:1px solid var(--line);border-radius:8px;background:var(--surface-alt);padding:6px;display:grid;gap:5px;align-content:start}.col h4{margin:0;font-size:11.5px;display:flex;justify-content:space-between}.card{border:1px solid var(--line);border-radius:6px;background:var(--surface);padding:5px 7px;cursor:pointer;font-size:11px;display:grid;gap:2px}.card:hover{border-color:var(--accent)}",
+      "js": "function render(ctx) {\n  const grpKey = ctx.rows[0] && 'status' in ctx.rows[0] ? 'status' : (ctx.rows[0] && 'activity' in ctx.rows[0] ? 'activity' : 'category');\n  const map = new Map();\n  ctx.rows.forEach(r => { const g = r[grpKey] || '默认'; if (!map.has(g)) map.set(g, []); map.get(g).push(r); });\n  ctx.root.querySelector('#kbFocus').textContent = ctx.state.focusItem ? ('当前聚焦：' + ctx.state.focusItem) : '点卡片写入共享状态';\n  const host = ctx.root.querySelector('#kbCols');\n  host.innerHTML = '';\n  [...map.entries()].slice(0, 4).forEach(([g, list]) => {\n    const col = document.createElement('div'); col.className = 'col';\n    col.innerHTML = '<h4><span>' + ctx.escapeHtml(g) + '</span><span>' + list.length + '</span></h4>';\n    list.slice(0, 3).forEach(r => {\n      const c = document.createElement('div'); c.className = 'card';\n      const title = r.name || r.team || r.id;\n      c.innerHTML = '<b>' + ctx.escapeHtml(title) + '</b><span style=\"color:var(--muted)\">' + ctx.escapeHtml(r.org || r.team || '') + ' · ' + ctx.escapeHtml(r.metric ?? r.budget ?? '') + '</span>';\n      c.onclick = () => { ctx.setState({ focusItem: String(title) }); ctx.toast('自定义看板已聚焦：' + title); };\n      col.append(c);\n    });\n    host.append(col);\n  });\n}"
+    },
+    "calendar_heat": {
+      "name": "日期分布热力日历卡",
+      "desc": "按目标日期字段自动归桶并按条数/规模渲染热力色格",
+      "defaultSpan": 6,
+      "height": 210,
+      "html": "<div class=\"cal-wrap\"><div class=\"cal-h\"><b>📅 自定义日期热力分布（按 dueDate 归桶）</b><span id=\"calInfo\"></span></div><div class=\"cal-grid\" id=\"calGrid\"></div></div>",
+      "css": ".cal-wrap{display:grid;gap:7px;padding:3px}.cal-h{display:flex;justify-content:space-between;font-size:12px}.cal-h span{color:var(--muted)}.cal-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:6px}.cell{border:1px solid var(--line);border-radius:7px;padding:6px 8px;display:grid;gap:2px;font-size:11px}",
+      "js": "function render(ctx) {\n  const byDay = new Map();\n  ctx.rows.forEach(r => {\n    const d = r.dueDate || r.team || '当日';\n    if (!byDay.has(d)) byDay.set(d, { n: 0, amt: 0 });\n    const item = byDay.get(d); item.n += 1; item.amt += Number(r.budget ?? r.amount) || 0;\n  });\n  const arr = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 12);\n  const maxN = Math.max(1, ...arr.map(x => x[1].n));\n  ctx.root.querySelector('#calInfo').textContent = '共 ' + byDay.size + ' 个日期桶';\n  ctx.root.querySelector('#calGrid').innerHTML = arr.map(([d, v]) => {\n    const alpha = (0.08 + 0.28 * (v.n / maxN)).toFixed(2);\n    return '<div class=\"cell\" style=\"background:rgba(36,87,197,' + alpha + ')\"><b>' + ctx.escapeHtml(d) + '</b><span>' + v.n + ' 条 · ' + v.amt.toFixed(1) + '</span></div>';\n  }).join('');\n}"
+    },
+    "cross_table_compare": {
+      "name": "跨表双源偏差对比雷达 (ctx.query)",
+      "desc": "同时跨表拉取 ds_projects + ds_metric_watch 对比各周期均值差，一键导出 CSV",
+      "defaultSpan": 6,
+      "height": 235,
+      "html": "<div class=\"xs-wrap\"><div class=\"xs-h\"><b>⚡ 跨表双源对比雷达（ds_projects × ds_metric_watch）</b><button type=\"button\" class=\"xs-btn\" id=\"xsExp\">导出对比 CSV</button></div><div class=\"xs-grid\" id=\"xsGrid\">加载双源数据中…</div></div>",
+      "css": ".xs-wrap{display:grid;gap:8px;padding:3px}.xs-h{display:flex;justify-content:space-between;align-items:center;font-size:12px}.xs-btn{padding:3px 9px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;font-size:11px}.xs-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.xs-card{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface-alt);display:grid;gap:3px}.xs-card b{font-size:14px}.xs-card span{font-size:11px;color:var(--muted)}",
+      "js": "async function render(ctx) {\n  const [pri, sec] = await Promise.all([ctx.query('ds_projects'), ctx.query('ds_metric_watch')]);\n  const cycles = ['Q1', 'Q2', 'Q3', 'Q4'];\n  const rowsOut = cycles.map(t => {\n    const pArr = (pri.rows || []).filter(r => r.cycle === t);\n    const sArr = (sec.rows || []).filter(r => r.cycle === t);\n    const pAvg = pArr.length ? pArr.reduce((s, r) => s + (Number(r.metric) || 0), 0) / pArr.length : null;\n    const sAvg = sArr.length ? sArr.reduce((s, r) => s + (Number(r.metric) || 0), 0) / sArr.length : null;\n    const diff = (pAvg != null && sAvg != null) ? ((pAvg - sAvg) * 100) : null;\n    return { t, pAvg, sAvg, diff };\n  });\n  ctx.root.querySelector('#xsGrid').innerHTML = rowsOut.map(x => {\n    const color = x.diff != null && x.diff > 0 ? 'var(--bad)' : 'var(--accent)';\n    return '<div class=\"xs-card\"><span>' + x.t + ' 周期</span><b style=\"color:' + color + '\">' +\n      (x.diff != null ? ((x.diff >= 0 ? '+' : '') + x.diff.toFixed(1) + ' Δ') : '—') +\n      '</b><span>台账 ' + (x.pAvg != null ? x.pAvg.toFixed(2) + '%' : '—') + ' / 监控 ' + (x.sAvg != null ? x.sAvg.toFixed(2) + '%' : '—') + '</span></div>';\n  }).join('');\n  ctx.root.querySelector('#xsExp').onclick = () => {\n    const csv = ['周期,台账均值(%),监控均值(%),差值(Δ)', ...rowsOut.map(x => [x.t, x.pAvg?.toFixed(2) ?? '', x.sAvg?.toFixed(2) ?? '', x.diff?.toFixed(1) ?? ''].join(','))].join('\\n');\n    ctx.download('cross_table_compare.csv', '\\uFEFF' + csv, 'text/csv;charset=utf-8');\n    ctx.toast('已导出跨表对比 CSV');\n  };\n}",
+      "serverPy": ""
+    },
+    "quick_entry_form": {
+      "name": "自定义极速录入表单 (ctx.write)",
+      "desc": "在万能积木内直接自定义极简录入表单，走标准写库审计事务写入实库并联动刷新全页",
+      "defaultSpan": 6,
+      "height": 230,
+      "html": "<form class=\"qf-wrap\" id=\"qfForm\"><div class=\"qf-h\"><b>⚡ 极速自定义项目录入（直写实库 + 审计）</b><span id=\"qfStat\">就绪</span></div><div class=\"qf-grid\"><input name=\"name\" placeholder=\"项目名称 如 26华东专项088\" required><input name=\"org\" placeholder=\"负责主体\" required><input name=\"budget\" type=\"number\" step=\"0.5\" value=\"12\" placeholder=\"计划规模\" required><input name=\"actual\" type=\"number\" step=\"0.5\" value=\"4\" placeholder=\"已落地规模\" required><input name=\"metric\" type=\"number\" step=\"0.01\" value=\"2.46\" placeholder=\"达成指数(%)\" required><select name=\"cycle\"><option>Q1</option><option>Q2</option><option selected>Q3</option><option>Q4</option></select></div><button type=\"submit\" class=\"qf-btn\">提交写入主台账</button></form>",
+      "css": ".qf-wrap{display:grid;gap:8px;padding:3px}.qf-h{display:flex;justify-content:space-between;font-size:12px}.qf-h span{color:var(--accent);font-size:11px}.qf-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.qf-grid input,.qf-grid select{padding:5px 7px;border-radius:6px;border:1px solid var(--line-strong);background:var(--surface);font-size:12px}.qf-btn{padding:6px 12px;border-radius:7px;border:0;background:var(--accent);color:#fff;font-weight:600;cursor:pointer;justify-self:start}",
+      "js": "function render(ctx) {\n  const form = ctx.root.querySelector('#qfForm');\n  const stat = ctx.root.querySelector('#qfStat');\n  if (form.dataset.bound === '1') return;\n  form.dataset.bound = '1';\n  form.onsubmit = async ev => {\n    ev.preventDefault();\n    const fd = new FormData(form);\n    const payload = {\n      name: String(fd.get('name') || '').trim(),\n      org: String(fd.get('org') || '').trim(),\n      budget: Number(fd.get('budget')),\n      actual: Number(fd.get('actual')),\n      metric: Number(fd.get('metric')),\n      cycle: String(fd.get('cycle') || 'Q3'),\n      grade: 'A+', category: '核心战略', team: '总部一组', status: '待启动', dueDate: '2026-12-28'\n    };\n    stat.textContent = '写入中…';\n    try {\n      const res = await ctx.write('write:projects.create', payload);\n      stat.textContent = '✓ ' + (res.summary || '已写入');\n      form.reset();\n      ctx.toast('万能积木直写入库成功：' + payload.name);\n    } catch (err) {\n      stat.textContent = '✗ ' + err.message;\n      ctx.toast('写入拦截：' + err.message);\n    }\n  };\n}",
+      "serverPy": ""
+    },
+    "python_fullstack_calc": {
+      "name": "全栈 Python 敏感度测算 + 导出 (ctx.runServer)",
+      "desc": "前端调 await ctx.runServer() 直跑本块「🐍 Python 后端」代码（离线自动降级），并支持导出报告",
+      "defaultSpan": 6,
+      "height": 245,
+      "html": "<div class=\"py-wrap\"><div class=\"py-h\"><b>🐍 全栈万能积木：Python 实时敏感度压力测算</b><span id=\"pyMode\">就绪</span></div><div class=\"py-ctrl\"><label>系数平移冲击 <b id=\"pyDeltaVal\">+20Δ</b> <input type=\"range\" id=\"pyDelta\" min=\"-50\" max=\"100\" step=\"5\" value=\"20\"></label><button type=\"button\" class=\"py-btn\" id=\"pyRun\">▶ 运行 Python 后端</button><button type=\"button\" class=\"py-btn sec\" id=\"pyExp\">导出报告</button></div><div class=\"py-kpis\" id=\"pyOut\">点击「运行 Python 后端」实时测算</div></div>",
+      "css": ".py-wrap{display:grid;gap:8px;padding:3px}.py-h{display:flex;justify-content:space-between;font-size:12px}.py-h span{font-size:11px;color:var(--accent)}.py-ctrl{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px}.py-btn{padding:4px 10px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;font-size:11.5px;font-weight:600}.py-btn.sec{background:var(--surface);color:var(--ink);border-color:var(--line-strong)}.py-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.pk{padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface-alt);display:grid;gap:2px}.pk span{font-size:11px;color:var(--muted)}.pk b{font-size:15px}",
+      "js": "function render(ctx) {\n  const inp = ctx.root.querySelector('#pyDelta');\n  const dVal = ctx.root.querySelector('#pyDeltaVal');\n  const out = ctx.root.querySelector('#pyOut');\n  const mode = ctx.root.querySelector('#pyMode');\n  const saved = ctx.storage.get('lastShift');\n  if (saved != null && !inp.dataset.init) { inp.value = saved; inp.dataset.init = '1'; }\n  dVal.textContent = (Number(inp.value) >= 0 ? '+' : '') + inp.value + 'Δ';\n  let lastRes = null;\n\n  const paint = res => {\n    lastRes = res;\n    out.innerHTML =\n      '<div class=\"pk\"><span>样本条数</span><b>' + res.count + ' 条</b></div>' +\n      '<div class=\"pk\"><span>综合敏感系数</span><b style=\"color:var(--accent)\">' + res.sensitivity + '</b></div>' +\n      '<div class=\"pk\"><span>模拟偏差 (' + res.shift + 'Δ)</span><b style=\"color:' + (res.impact < 0 ? 'var(--bad)' : 'var(--accent)') + '\">' + (res.impact >= 0 ? '+' : '') + res.impact + '</b></div>';\n  };\n  const runCalc = async () => {\n    const shift = Number(inp.value) || 0;\n    ctx.storage.set('lastShift', shift);\n    try {\n      const res = await ctx.runServer({ shift });\n      mode.textContent = '✓ Python 后端实时返回';\n      paint(res);\n    } catch (err) {\n      const wMap = { Q1: 0.96, Q2: 1.9, Q3: 2.8, Q4: 4.55 };\n      const sens = ctx.rows.reduce((s, r) => s + (Number(r.actual ?? r.own) || 0) * (wMap[r.cycle] || 2.8), 0);\n      mode.textContent = '离线降级测算';\n      paint({ count: ctx.rows.length, shift, sensitivity: Number(sens.toFixed(2)), impact: Number((-sens * shift / 100).toFixed(1)) });\n    }\n  };\n  inp.oninput = () => { dVal.textContent = (Number(inp.value) >= 0 ? '+' : '') + inp.value + 'Δ'; };\n  ctx.root.querySelector('#pyRun').onclick = runCalc;\n  ctx.root.querySelector('#pyExp').onclick = () => {\n    if (!lastRes) return ctx.toast('请先运行一次测算');\n    ctx.download('sensitivity_report.json', JSON.stringify(lastRes, null, 2), 'application/json');\n    ctx.toast('已导出测算报告 JSON');\n  };\n  if (!lastRes) runCalc();\n}",
+      "serverPy": "def handle(payload, ctx):\n    ds = ctx[\"query_datasource\"](\"ds_projects\")\n    rows = ds.get(\"rows\", [])\n    shift = float(payload.get(\"shift\", 20))\n    w_map = {\"Q1\": 0.96, \"Q2\": 1.90, \"Q3\": 2.80, \"Q4\": 4.55}\n    sens = sum(float(r.get(\"actual\") or 0) * w_map.get(r.get(\"cycle\", \"Q3\"), 2.80) for r in rows)\n    impact = -sens * shift / 100.0\n    return {\n        \"count\": len(rows),\n        \"shift\": shift,\n        \"sensitivity\": round(sens, 2),\n        \"impact\": round(impact, 1),\n    }"
+    },
+    "connector_orchestrator": {
+      "name": "🔌 通用数据源与报告编排示例",
+      "desc": "演示一个万能积木跨包调用核心通用接入器、指标分析与 Word 套打能力",
+      "defaultSpan": 12,
+      "height": 220,
+      "html": "<div class=\"hb-wrap\"><div class=\"hb-h\"><b>🔌 万能代码积木 · 核心通用能力联合编排</b><span id=\"hbStat\">就绪：点击任意卡片调用对应核心样板能力</span></div><div class=\"hb-grid\"><button type=\"button\" class=\"hb-card\" id=\"hbConn\"><b>🔌 1. 数据源预检同步</b><span>运行可编程接入器并落库扩展台账</span></button><button type=\"button\" class=\"hb-card\" id=\"hbAna\"><b>📊 2. 实时指标聚合</b><span>后端汇总主台账 KPI 与团队分布</span></button><button type=\"button\" class=\"hb-card primary\" id=\"hbWord\"><b>📄 3. 生成通用 Word 报告</b><span>OpenXML 引擎打包 .docx 并下载</span></button></div><div id=\"hbLog\" class=\"hb-log\">提示：所有外部或私有业务模块均可通过「🌐 源与样板库」动态订阅装入，核心底座保持 100% 通用纯净。</div></div>",
+      "css": ".hb-wrap{display:grid;gap:8px;padding:3px}.hb-h{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}.hb-h span{font-size:11px;color:var(--accent);font-weight:600}.hb-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.hb-card{display:grid;gap:3px;text-align:left;padding:10px;border-radius:9px;border:1px solid var(--line);background:var(--surface-alt);cursor:pointer;transition:border-color .15s,transform .15s}.hb-card:hover{border-color:var(--accent);transform:translateY(-1px)}.hb-card.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-contrast,#fff)}.hb-card.primary span{color:rgba(255,255,255,.85)}.hb-card b{font-size:12.5px}.hb-card span{font-size:11px;color:var(--muted)}.hb-log{padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--surface-alt);font-size:11.5px;line-height:1.55;max-height:92px;overflow:auto}",
+      "js": "function render(ctx) {\n  const stat = ctx.root.querySelector('#hbStat');\n  const log = ctx.root.querySelector('#hbLog');\n  const writeLog = (txt, isErr) => {\n    stat.textContent = isErr ? '执行受阻' : '✓ 调用完成';\n    log.style.color = isErr ? '#dc2626' : 'var(--ink)';\n    log.textContent = txt;\n  };\n  ctx.root.querySelector('#hbConn').onclick = async () => {\n    stat.textContent = '正在执行通用数据源接入器…';\n    try {\n      const res = await ctx.callCapability('core_universal_connector', 'run_adapter', { id: 'conn_rest_json_demo', mode: 'commit' });\n      await ctx.refreshDatasources();\n      writeLog('【通用数据源接入器】已同步 ' + (res.committedCount || 0) + ' 条记录至 ds_ext_records [' + (res.namespace || '') + '] 并刷新全页。');\n      ctx.toast('通用数据源同步完成');\n    } catch (err) { writeLog('【通用数据源接入器】' + (err.message || err), true); }\n  };\n  ctx.root.querySelector('#hbAna').onclick = async () => {\n    stat.textContent = '正在执行通用聚合分析…';\n    try {\n      const res = await ctx.callCapability('core_universal_analytics', 'summarize', { dataSourceId: 'ds_projects' });\n      writeLog('【通用指标分析】共 ' + (res.rowCount || 0) + ' 条 · ' + (res.kpis || []).map(k => k.label + '=' + k.value).join(' | '));\n    } catch (err) { writeLog('【通用指标分析】' + (err.message || err), true); }\n  };\n  ctx.root.querySelector('#hbWord').onclick = async () => {\n    stat.textContent = '正在生成通用 .docx 报告…';\n    try {\n      const res = await ctx.callCapability('core_docx_template_merge', 'generate', { dataSourceId: 'ds_projects', title: '通用台账执行简报' });\n      if (res.base64) ctx.downloadBase64(res.filename, res.base64, res.mime);\n      writeLog('【通用 Word 引擎】已打包 OpenXML 文档：' + res.filename + '（' + Math.round((res.sizeBytes || 0) / 1024) + ' KB）。');\n      ctx.toast('已下载 Word 文档：' + res.filename);\n    } catch (err) { writeLog('【通用 Word 引擎】' + (err.message || err), true); }\n  };\n}"
+    }
+  },
+  "charts": [
+    {
+      "id": "yield-curve",
+      "name": "周期指标曲线 vs 基线",
+      "tag": "C01",
+      "defaultSpan": 6,
+      "desc": "按 Q1–Q4 周期对比样本均值曲线与平台参考基线虚线，自动标注偏离 Δ",
+      "defaultConfig": {
+        "chartType": "yield-curve",
+        "metricField": "metric",
+        "agg": "avg"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><line x1=\"16\" y1=\"58\" x2=\"164\" y2=\"58\" stroke=\"var(--line-strong)\"/><polyline fill=\"none\" stroke=\"var(--muted)\" stroke-width=\"1.4\" stroke-dasharray=\"4 3\" points=\"22,48 68,40 114,33 158,24\"/><polyline fill=\"none\" stroke=\"var(--accent)\" stroke-width=\"2.2\" points=\"22,42 68,31 114,25 158,15\"/><circle cx=\"22\" cy=\"42\" r=\"3\" fill=\"var(--accent)\"/><circle cx=\"68\" cy=\"31\" r=\"3\" fill=\"var(--accent)\"/><circle cx=\"114\" cy=\"25\" r=\"3\" fill=\"var(--accent)\"/><circle cx=\"158\" cy=\"15\" r=\"3\" fill=\"var(--accent)\"/></svg>",
+      "alias": "curve"
+    },
+    {
+      "id": "valuation-trend",
+      "name": "历史指标走势（断线不插值）",
+      "tag": "C02",
+      "defaultSpan": 6,
+      "desc": "按时间顺序绘制指标均值走势，遇到缺失观测点自动断线、绝不伪造插值",
+      "defaultConfig": {
+        "chartType": "valuation-trend",
+        "metricField": "metric"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><line x1=\"16\" y1=\"58\" x2=\"164\" y2=\"58\" stroke=\"var(--line-strong)\"/><polyline fill=\"none\" stroke=\"var(--accent)\" stroke-width=\"2\" points=\"20,44 46,38 72,41\"/><polyline fill=\"none\" stroke=\"var(--accent)\" stroke-width=\"2\" points=\"106,30 132,24 158,19\"/><line x1=\"72\" y1=\"41\" x2=\"106\" y2=\"30\" stroke=\"var(--warn)\" stroke-width=\"1\" stroke-dasharray=\"2 3\"/><circle cx=\"72\" cy=\"41\" r=\"2.6\" fill=\"var(--accent)\"/><circle cx=\"106\" cy=\"30\" r=\"2.6\" fill=\"var(--accent)\"/></svg>"
+    },
+    {
+      "id": "spread-diverging",
+      "name": "偏离度正负双向对比图",
+      "tag": "C04",
+      "defaultSpan": 6,
+      "desc": "以零基线居中左右双向延展，直观对比各项目较基线的正向/负向偏离 (Δ)",
+      "defaultConfig": {
+        "chartType": "spread-diverging"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><line x1=\"90\" y1=\"8\" x2=\"90\" y2=\"64\" stroke=\"var(--line-strong)\" stroke-width=\"1.2\"/><rect x=\"90\" y=\"13\" width=\"54\" height=\"9\" rx=\"3\" fill=\"var(--bad)\"/><rect x=\"90\" y=\"26\" width=\"32\" height=\"9\" rx=\"3\" fill=\"var(--bad)\" opacity=\".75\"/><rect x=\"52\" y=\"39\" width=\"38\" height=\"9\" rx=\"3\" fill=\"var(--good)\"/><rect x=\"66\" y=\"52\" width=\"24\" height=\"9\" rx=\"3\" fill=\"var(--good)\" opacity=\".75\"/></svg>"
+    },
+    {
+      "id": "attribution-waterfall",
+      "name": "规模/产出构成瀑布桥接图",
+      "tag": "C06",
+      "defaultSpan": 6,
+      "desc": "拆解总规模在各团队/分类间的逐级增量构成，清晰连接各分项与总计柱",
+      "defaultConfig": {
+        "chartType": "attribution-waterfall",
+        "groupBy": "team",
+        "metricField": "budget"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><line x1=\"14\" y1=\"60\" x2=\"166\" y2=\"60\" stroke=\"var(--line-strong)\"/><rect x=\"20\" y=\"38\" width=\"20\" height=\"22\" rx=\"2\" fill=\"var(--accent)\"/><rect x=\"48\" y=\"24\" width=\"20\" height=\"14\" rx=\"2\" fill=\"var(--good)\"/><rect x=\"76\" y=\"16\" width=\"20\" height=\"8\" rx=\"2\" fill=\"var(--good)\" opacity=\".8\"/><rect x=\"104\" y=\"16\" width=\"20\" height=\"12\" rx=\"2\" fill=\"var(--warn)\"/><rect x=\"138\" y=\"12\" width=\"22\" height=\"48\" rx=\"2\" fill=\"var(--ink)\" opacity=\".85\"/></svg>"
+    },
+    {
+      "id": "maturity-stack",
+      "name": "分类结构 100% 堆叠图",
+      "tag": "C05",
+      "defaultSpan": 6,
+      "desc": "按业务分类展示各占比结构，互斥可加并附带清晰百分比图例",
+      "defaultConfig": {
+        "chartType": "maturity-stack",
+        "groupBy": "category",
+        "metricField": "budget"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><rect x=\"16\" y=\"16\" width=\"56\" height=\"14\" rx=\"3\" fill=\"#2563eb\"/><rect x=\"74\" y=\"16\" width=\"44\" height=\"14\" rx=\"3\" fill=\"#60a5fa\"/><rect x=\"120\" y=\"16\" width=\"44\" height=\"14\" rx=\"3\" fill=\"#dc2626\"/><rect x=\"16\" y=\"40\" width=\"38\" height=\"14\" rx=\"3\" fill=\"#2563eb\"/><rect x=\"56\" y=\"40\" width=\"66\" height=\"14\" rx=\"3\" fill=\"#60a5fa\"/><rect x=\"124\" y=\"40\" width=\"40\" height=\"14\" rx=\"3\" fill=\"#94a3b8\"/></svg>",
+      "alias": "stacked"
+    },
+    {
+      "id": "tenor-scatter",
+      "name": "周期 × 达成指数散点拟合",
+      "tag": "C07",
+      "defaultSpan": 6,
+      "desc": "每条记录一粒点，按等级分色并叠加参考基线曲线，快速识别偏离异常样本",
+      "defaultConfig": {
+        "chartType": "tenor-scatter"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><line x1=\"16\" y1=\"58\" x2=\"164\" y2=\"58\" stroke=\"var(--line-strong)\"/><path d=\"M22 50 Q86 38 158 18\" fill=\"none\" stroke=\"var(--muted)\" stroke-width=\"1.3\" stroke-dasharray=\"4 3\"/><circle cx=\"34\" cy=\"46\" r=\"3.5\" fill=\"#2563eb\"/><circle cx=\"58\" cy=\"39\" r=\"3.5\" fill=\"#60a5fa\"/><circle cx=\"88\" cy=\"35\" r=\"3.5\" fill=\"#2563eb\"/><circle cx=\"116\" cy=\"24\" r=\"3.5\" fill=\"#dc2626\"/><circle cx=\"144\" cy=\"21\" r=\"3.5\" fill=\"#2563eb\"/><circle cx=\"132\" cy=\"33\" r=\"3.5\" fill=\"#60a5fa\"/></svg>"
+    },
+    {
+      "id": "dual-volume-rate",
+      "name": "曲线 × 规模双联同步图",
+      "tag": "C10",
+      "defaultSpan": 6,
+      "desc": "上联展示周期指标均值走势、下联同步展示各周期计划与落地规模柱图",
+      "defaultConfig": {
+        "chartType": "dual-volume-rate"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><polyline fill=\"none\" stroke=\"var(--accent)\" stroke-width=\"2\" points=\"28,28 70,22 112,18 154,12\"/><line x1=\"16\" y1=\"38\" x2=\"164\" y2=\"38\" stroke=\"var(--line)\"/><rect x=\"20\" y=\"46\" width=\"16\" height=\"16\" rx=\"2\" fill=\"var(--good)\"/><rect x=\"62\" y=\"42\" width=\"16\" height=\"20\" rx=\"2\" fill=\"var(--good)\"/><rect x=\"104\" y=\"48\" width=\"16\" height=\"14\" rx=\"2\" fill=\"var(--good)\"/><rect x=\"146\" y=\"40\" width=\"16\" height=\"22\" rx=\"2\" fill=\"var(--good)\"/></svg>"
+    },
+    {
+      "id": "spread-histogram",
+      "name": "偏离分布直方图 (Δ 频次)",
+      "tag": "C08",
+      "defaultSpan": 6,
+      "desc": "按偏离区间分箱统计样本频次，直观看清分布中枢与异常高偏离长尾",
+      "defaultConfig": {
+        "chartType": "spread-histogram"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><line x1=\"16\" y1=\"58\" x2=\"164\" y2=\"58\" stroke=\"var(--line-strong)\"/><rect x=\"24\" y=\"44\" width=\"18\" height=\"14\" rx=\"2\" fill=\"#93c5fd\"/><rect x=\"46\" y=\"30\" width=\"18\" height=\"28\" rx=\"2\" fill=\"#60a5fa\"/><rect x=\"68\" y=\"16\" width=\"18\" height=\"42\" rx=\"2\" fill=\"#2563eb\"/><rect x=\"90\" y=\"24\" width=\"18\" height=\"34\" rx=\"2\" fill=\"#3b82f6\"/><rect x=\"112\" y=\"38\" width=\"18\" height=\"20\" rx=\"2\" fill=\"#60a5fa\"/><rect x=\"134\" y=\"48\" width=\"18\" height=\"10\" rx=\"2\" fill=\"#dc2626\"/></svg>"
+    },
+    {
+      "id": "rating-matrix",
+      "name": "周期 × 等级规模气泡矩阵",
+      "tag": "C09",
+      "defaultSpan": 6,
+      "desc": "按周期（列）× 等级（行）映射气泡大小与指标均值，一键洞察结构分布",
+      "defaultConfig": {
+        "chartType": "rating-matrix"
+      },
+      "thumbSvg": "<svg viewBox=\"0 0 180 72\"><line x1=\"36\" y1=\"22\" x2=\"162\" y2=\"22\" stroke=\"var(--line)\"/><line x1=\"36\" y1=\"40\" x2=\"162\" y2=\"40\" stroke=\"var(--line)\"/><line x1=\"36\" y1=\"58\" x2=\"162\" y2=\"58\" stroke=\"var(--line)\"/><circle cx=\"56\" cy=\"22\" r=\"7\" fill=\"#2563eb\" opacity=\".82\"/><circle cx=\"96\" cy=\"22\" r=\"10\" fill=\"#2563eb\" opacity=\".88\"/><circle cx=\"136\" cy=\"22\" r=\"6\" fill=\"#2563eb\" opacity=\".75\"/><circle cx=\"56\" cy=\"40\" r=\"5\" fill=\"#60a5fa\"/><circle cx=\"96\" cy=\"40\" r=\"8\" fill=\"#60a5fa\"/><circle cx=\"136\" cy=\"40\" r=\"6\" fill=\"#dc2626\" opacity=\".82\"/></svg>"
+    }
+  ],
+  "runtime": {
+    "apiVersion": 1,
+    "modules": [
+      "views.js",
+      "charts.js",
+      "workflow.js",
+      "workshop.js"
+    ],
+    "style": "studio.css",
+    "defaults": {
+      "workspace_home": [
+        "share-progress",
+        "daily-summary"
+      ],
+      "metrics_watch": [
+        "spread-heatmap",
+        "daily-summary"
+      ],
+      "multitable": [
+        "share-progress",
+        "spread-heatmap"
+      ],
+      "starter": [
+        "share-progress",
+        "daily-summary"
+      ],
+      "bundle": [
+        "daily-summary"
+      ]
+    },
+    "hashes": {
+      "views.js": "42b7d86a4af4b5ac02139f3d0682a4e08da3139f729dcaa4bf88799039461a6b",
+      "charts.js": "4ca0d9936205550edb805e356664870f45ffefce1b5239612a4c0e7d0b3c53c5",
+      "workflow.js": "f5d501e693cc5aee0a76a514f24e8145097711fa7e3bc6a3ed53be5af81be9bf",
+      "workshop.js": "fb29cf8a2a6106f7983b1c9e7dea91974bd149bdb861ead7a49291077676207b",
+      "studio.css": "a2ae1690d154c806ff6094645e2363baf2741cbbdbf631c10fb918731c8c37ef",
+      "field-search.html": "40ebc3b5d4d3329b8fe0b27fc2fd88a27f313a3b928ee29eacc1e0b0e056f9e7"
+    },
+    "example": "field-search.html",
+    "label": "字段搜索与跨表复用",
+    "replaces": [
+      "legacy",
+      "antigravity",
+      "codex",
+      "src_core_official"
+    ],
+    "catalogs": [
+      {
+        "file": "core-registry.json",
+        "sha256": "91cfd626eb8d9aca99eba4f16e1a8e24dffa5f39ab71e25870f16ce49e68868b"
+      },
+      {
+        "file": "private-registry.json",
+        "optional": true,
+        "sha256": "8d7f8dafb7c27aa161e03e380758f15c46603b957b44d19272123f0c83cd893c"
+      }
+    ]
+  },
+  "capabilities": {
+    "data-view": {
+      "section": "display",
+      "abilities": [
+        "join",
+        "connect"
+      ],
+      "input": "目标表筛选行、分组及日期字段",
+      "output": "看板、日历、时间轴或卡片及活跃行",
+      "check": "点击卡片核对详情区",
+      "limit": "展示条数受 limit 限制"
+    },
+    "param-form": {
+      "section": "controls",
+      "abilities": [
+        "join",
+        "connect"
+      ],
+      "input": "参数定义和页面状态",
+      "output": "页面参数或授权动作请求",
+      "check": "调滑块并核对试算结果",
+      "limit": "状态变更不等于写库"
+    },
+    "pivot-matrix": {
+      "section": "analysis",
+      "abilities": [
+        "join",
+        "connect",
+        "extend"
+      ],
+      "input": "目标表、行列维度、数值列",
+      "output": "交叉汇总与热力格",
+      "check": "筛选目标表后核对总计",
+      "limit": "只读汇总"
+    },
+    "radar-plugin": {
+      "section": "analysis",
+      "abilities": [
+        "join",
+        "connect"
+      ],
+      "input": "目标表及偏离阈值",
+      "output": "偏离提醒",
+      "check": "调整阈值后核对命中行",
+      "limit": "仅页面内提醒"
+    },
+    "share-progress": {
+      "section": "table",
+      "abilities": [
+        "embed",
+        "extend"
+      ],
+      "input": "实际和计划数值列",
+      "output": "额外进度列",
+      "check": "切换插槽显示",
+      "limit": "需匹配字段"
+    },
+    "spread-heatmap": {
+      "section": "table",
+      "abilities": [
+        "embed",
+        "extend"
+      ],
+      "input": "偏离值及阈值",
+      "output": "单元格背景",
+      "check": "切换插件对比颜色",
+      "limit": "只改展示"
+    },
+    "daily-summary": {
+      "section": "canvas",
+      "abilities": [
+        "embed",
+        "extend"
+      ],
+      "input": "筛选摘要",
+      "output": "摘要前缀及复制动作开关",
+      "check": "核对复制文本",
+      "limit": "由工具栏触发"
+    },
+    "charts": {
+      "section": "display",
+      "abilities": [
+        "embed",
+        "connect"
+      ],
+      "input": "目标表筛选结果及图表类型",
+      "output": "SVG 图表",
+      "check": "逐项切换 charts 中的类型",
+      "limit": "字段口径按图表核对"
+    },
+    "templates": {
+      "section": "templates",
+      "abilities": [
+        "pack"
+      ],
+      "input": "数据源编号",
+      "output": "驾驶舱、台账或试算画布",
+      "check": "从模板创建后检查内部目标表",
+      "limit": "不复制外部权限"
+    },
+    "ai-doc-extractor": {
+      "section": "documents",
+      "abilities": [
+        "join",
+        "connect"
+      ],
+      "input": "粘贴文本、TXT，项目服务支持 DOCX 正文与表格",
+      "output": "规则或 AI 提取字段、人工复核、公式结果和可选流程记录",
+      "check": "设置计划规模 80 和已落地 20，核对公式结果为 25，留存后重开查看记录。",
+      "limit": "未连接时只能在会话内试用。外部 AI 需要显式选择并确认。扫描图片不参与识别。"
+    },
+    "workflow-stage": {
+      "section": "controls",
+      "abilities": [
+        "join",
+        "connect"
+      ],
+      "input": "活跃行、阶段和必办项",
+      "output": "阶段记录及变更请求",
+      "check": "缺少必办项时禁止推进",
+      "limit": "真实流转需要网关权限"
+    },
+    "universal_lab": {
+      "section": "page",
+      "abilities": [
+        "pack"
+      ],
+      "input": "挂载进阶积木库",
+      "output": "联动工坊示例页",
+      "check": "检查流程和矩阵同时出现",
+      "limit": "需挂载进阶积木库。演示数据与项目数据分开。"
+    },
+    "field-search": {
+      "section": "code",
+      "abilities": [
+        "join"
+      ],
+      "input": "样稿内字段与台账",
+      "output": "可交互独立示例",
+      "check": "切换查询字段并搜索",
+      "limit": "不注册为主画布积木"
+    }
+  },
+  "registryVersion": "2026.12.15.1",
+  "samples": {
+    "brief": "【项目立项要素摘要】\n负责主体：钱塘数据基建事业部\n项目名称：26钱塘专项036（核心战略）\n项目等级：A+，执行周期：Q3\n计划规模：18，已落地规模：5.5\n达成指数：2.45%，目标日期：2026年12月26日\n责任团队：钱塘六组，当前状态：待启动",
+    "progress": "【周报进展速报】26太湖专项037 已进入联合联调阶段！\n负责主体：太湖产业创新中心，A 等级，效能优化，Q1 周期。\n计划规模10，已落地3.5，达成指数2.16%，2026-12-29完成交付。\n太湖七组牵头，状态已进入进行中，请尽快同步入库。"
+  },
+  "buttonScripts": {
+    "weightedMetric": {
+      "name": "测算已选行加权指数",
+      "code": "function run(ctx) {\n  const list = ctx.selectedRows.length ? ctx.selectedRows : ctx.rows;\n  const sumB = list.reduce((s, r) => s + (Number(r.budget ?? r.amount) || 0), 0);\n  const wVal = sumB ? list.reduce((s, r) => s + (Number(r.metric ?? r.rate) || 0) * (Number(r.budget ?? r.amount) || 0), 0) / sumB : 0;\n  ctx.toast('样本 ' + list.length + ' 条 · 计划规模 ' + sumB.toFixed(1) + ' · 加权指数 ' + wVal.toFixed(2) + '%');\n}"
+    },
+    "triggerBatch": {
+      "name": "校验勾选后触发后端状态更新",
+      "code": "function run(ctx) {\n  if (!ctx.selectedRows.length) return ctx.toast('请先在表格勾选至少 1 条记录');\n  ctx.runAction('write:projects.batch_status', { targetStatus: '进行中', remark: '由自定义按钮脚本发起' });\n}"
+    }
+  },
+  "workflows": {
+    "project_std": {
+      "id": "project_std",
+      "name": "标准项目交付流程（4 阶段）",
+      "allowRollback": true,
+      "stages": [
+        {
+          "key": "待启动",
+          "label": "待启动",
+          "desc": "核对立项说明、预算范围与责任人分工",
+          "checklist": [
+            "立项范围与交付目标已核对",
+            "计划规模与责任团队已确认"
+          ]
+        },
+        {
+          "key": "进行中",
+          "label": "进行中",
+          "desc": "跟踪里程碑执行进度与核心达成指标",
+          "checklist": [
+            "关键里程碑产出物已提交",
+            "阶段指标数据已核验"
+          ]
+        },
+        {
+          "key": "待验收",
+          "label": "待验收",
+          "desc": "提交验收评审清单与成果交付包",
+          "checklist": [
+            "验收测试报告已生成",
+            "复核人签审意见已闭环"
+          ]
+        },
+        {
+          "key": "已完成",
+          "label": "已完成",
+          "desc": "确认交付闭环并归档知识库台账",
+          "checklist": [
+            "项目资料与复盘摘要已归档"
+          ]
+        }
+      ]
+    },
+    "approval_flow": {
+      "id": "approval_flow",
+      "name": "多级评审审批流程（4 阶段）",
+      "allowRollback": true,
+      "stages": [
+        {
+          "key": "申请提交",
+          "label": "申请提交",
+          "desc": "填写申请单要素并上传支撑材料",
+          "checklist": [
+            "核心申报要素已填写完整"
+          ]
+        },
+        {
+          "key": "初审复核",
+          "label": "初审复核",
+          "desc": "业务主管核验数据准确性与合规边界",
+          "checklist": [
+            "数据口径与预算合理性已核验",
+            "前置风险项已检查"
+          ]
+        },
+        {
+          "key": "终审签批",
+          "label": "终审签批",
+          "desc": "决策委员会或负责人终审批准",
+          "checklist": [
+            "终审意见已确认归档"
+          ]
+        },
+        {
+          "key": "生效执行",
+          "label": "生效执行",
+          "desc": "通知相关团队生效并落入正式台账",
+          "checklist": [
+            "执行通知已下发"
+          ]
+        }
+      ]
+    },
+    "delivery_flow": {
+      "id": "delivery_flow",
+      "name": "专项变更与发布流程（5 阶段）",
+      "allowRollback": true,
+      "stages": [
+        {
+          "key": "需求评估",
+          "label": "需求评估",
+          "desc": "评估变更范围、影响面与排期成本",
+          "checklist": [
+            "影响范围清单已核对",
+            "资源配额已确认"
+          ]
+        },
+        {
+          "key": "方案评审",
+          "label": "方案评审",
+          "desc": "完成技术与业务双视角评审",
+          "checklist": [
+            "评审纪要已签字确认"
+          ]
+        },
+        {
+          "key": "灰度验证",
+          "label": "灰度验证",
+          "desc": "在测试环境完成全链路验证与压测",
+          "checklist": [
+            "自动化校验全部通过"
+          ]
+        },
+        {
+          "key": "正式上线",
+          "label": "正式上线",
+          "desc": "按发布窗口执行切换并巡检指标",
+          "checklist": [
+            "上线巡检指标正常",
+            "回滚预案已就绪"
+          ]
+        },
+        {
+          "key": "结项归档",
+          "label": "结项归档",
+          "desc": "输出交付报告并关闭工单",
+          "checklist": [
+            "结项台账与文档已归档"
+          ]
+        }
+      ]
+    }
+  },
+  "importExamples": [
+    {
+      "packVersion": "1.0",
+      "id": "cap_custom_demo",
+      "version": "1.0.0",
+      "name": "自定义前端沙箱能力示例",
+      "desc": "纯前端热导入能力积木：实时统计当前绑定表的 A+ 等级分布（支持追加 backend.actions 升级为全栈）",
+      "icon": "📦",
+      "defaultSpan": 6,
+      "defaultHeight": 220,
+      "frontend": {
+        "html": "<div class=\"box\"><b id=\"hd\">📦 热导入积木已就绪</b><div id=\"bd\"></div></div>",
+        "css": ".box{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-alt);display:grid;gap:6px}",
+        "js": "function render(ctx) {\n  const topG = ctx.rows.filter(r => (r.grade || r.rating) === 'A+' || (r.grade || r.rating) === 'AAA').length;\n  ctx.root.querySelector('#bd').innerHTML = '当前绑定总样本 <b>' + ctx.rows.length + '</b> 条，其中高等级 <b style=\"color:#2563eb\">' + topG + '</b> 条。';\n}"
+      },
+      "backend": {
+        "actions": []
+      }
+    }
+  ],
+  "groups": [
+    {
+      "id": "documents",
+      "label": "文档与流程",
+      "desc": "读入原文、识别字段、人工复核并输出文档。",
+      "keys": [
+        "ai-doc-extractor",
+        "workflow-stage",
+        "core_docx_template_merge"
+      ]
+    },
+    {
+      "id": "insights",
+      "label": "通用分析",
+      "desc": "表格联动、公式试算、透视展示与提醒。",
+      "keys": [
+        "data-view",
+        "param-form",
+        "pivot-matrix",
+        "radar-plugin",
+        "core_universal_analytics"
+      ]
+    }
+  ]
+}

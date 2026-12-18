@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.0",
+  "id": "core_universal_connector",
+  "version": "1.0.0",
+  "name": "通用数据源接入器",
+  "desc": "可编程、带语义化版本号的通用数据连接与映射积木：支持 REST JSON / CSV 文本或任意自定义 Python 映射函数，试跑预检后一键落库至扩展台账。",
+  "icon": "🔌",
+  "author": "CanvasDesk Core",
+  "defaultSpan": 6,
+  "tags": ["核心通用", "数据源", "版本管理", "可编程接入"],
+  "frontend": {
+    "html": "<div class=\"cd-uc\">\n  <div class=\"uc-bar\">\n    <select id=\"ucSel\" class=\"uc-sel\"></select>\n    <span id=\"ucVer\" class=\"uc-badge\">v1.0.0</span>\n    <button id=\"ucBtnPrev\" class=\"uc-btn uc-ghost\">🔍 试跑预检</button>\n    <button id=\"ucBtnCommit\" class=\"uc-btn uc-pri\">💾 落库同步</button>\n  </div>\n  <div class=\"uc-grid\">\n    <input id=\"ucName\" class=\"uc-inp\" placeholder=\"接入器名称\">\n    <input id=\"ucNs\" class=\"uc-inp\" placeholder=\"目标命名空间（如 rest_sync）\">\n    <input id=\"ucUrl\" class=\"uc-inp uc-full\" placeholder=\"外部接口 URL（留空则运行本地示例/解析逻辑）\">\n  </div>\n  <div class=\"uc-code-head\">\n    <span>Python 映射函数（def fetch_and_map(config, ctx):）</span>\n    <button id=\"ucBtnSave\" class=\"uc-btn uc-ghost\">保存新版本</button>\n  </div>\n  <textarea id=\"ucCode\" class=\"uc-ta\" rows=\"8\" spellcheck=\"false\"></textarea>\n  <div id=\"ucMsg\" class=\"uc-msg\">请选择或编辑接入器，点击「试跑预检」查看字段映射结果。</div>\n  <div id=\"ucOut\" class=\"uc-out\"></div>\n</div>",
+    "css": ".cd-uc{font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#0F172A;display:flex;flex-direction:column;gap:8px}.uc-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.uc-sel,.uc-inp{border:1px solid #CBD5E1;border-radius:6px;padding:5px 8px;font-size:12px;background:#fff;color:#0F172A}.uc-sel{flex:1;min-width:140px}.uc-badge{background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:700}.uc-btn{border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;font-weight:600;border:1px solid #CBD5E1;background:#fff;color:#1E293B}.uc-btn:hover{border-color:#2563EB;color:#1D4ED8}.uc-pri{background:#2563EB;border-color:#2563EB;color:#fff}.uc-pri:hover{background:#1D4ED8;color:#fff}.uc-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}.uc-full{grid-column:1 / -1}.uc-code-head{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#475569;font-weight:600}.uc-ta{width:100%;box-sizing:border-box;border:1px solid #CBD5E1;border-radius:6px;padding:8px;font-family:ui-monospace,Consolas,monospace;font-size:11px;background:#F8FAFC;color:#0F172A;resize:vertical}.uc-msg{padding:6px 8px;border-radius:6px;background:#F8FAFC;border:1px solid #E2E8F0;color:#334155;font-size:11px}.uc-msg.err{background:#FEF2F2;border-color:#FECACA;color:#B91C1C}.uc-out{max-height:170px;overflow:auto;border:1px solid #E2E8F0;border-radius:6px;background:#fff}.uc-tbl{width:100%;border-collapse:collapse;font-size:11px}.uc-tbl th,.uc-tbl td{padding:5px 7px;border-bottom:1px solid #F1F5F9;text-align:left}.uc-tbl th{background:#F8FAFC;color:#475569;font-weight:600}",
+    "js": "function render(ctx) {\n  if (ctx.root.dataset.ucInit === '1') return;\n  ctx.root.dataset.ucInit = '1';\n  let adapters = [];\n  const $ = (id) => ctx.root.querySelector('#' + id);\n  const setMsg = (txt, isErr) => { const el = $('ucMsg'); el.textContent = txt; el.className = 'uc-msg' + (isErr ? ' err' : ''); };\n  const esc = ctx.escapeHtml;\n  function fillForm(a){\n    if(!a) return;\n    $('ucVer').textContent = 'v' + (a.version || '1.0.0');\n    $('ucName').value = a.name || '';\n    $('ucNs').value = a.targetNamespace || '';\n    $('ucUrl').value = a.endpointUrl || '';\n    $('ucCode').value = a.adapterCode || '';\n  }\n  async function loadList(keepId){\n    try{\n      const r = await ctx.callPlugin('list_adapters', {});\n      adapters = r.adapters || [];\n      const sel = $('ucSel');\n      sel.innerHTML = adapters.map(a => '<option value=\"'+esc(a.id)+'\">'+esc(a.name)+' ('+esc(a.id)+' · v'+esc(a.version)+')</option>').join('');\n      const hit = adapters.find(a => a.id === keepId) || adapters[0];\n      if(hit){ sel.value = hit.id; fillForm(hit); }\n    }catch(e){ setMsg('加载接入器列表失败：' + e.message, true); }\n  }\n  $('ucSel').onchange = () => { const a = adapters.find(x => x.id === $('ucSel').value); fillForm(a); };\n  $('ucBtnSave').onclick = async () => {\n    const id = $('ucSel').value;\n    if(!id) return;\n    setMsg('正在进行 AST 安全检查并保存版本...');\n    try{\n      const r = await ctx.callPlugin('save_adapter', {\n        id, name: $('ucName').value, targetNamespace: $('ucNs').value,\n        endpointUrl: $('ucUrl').value, adapterCode: $('ucCode').value\n      });\n      setMsg('已保存：' + r.adapter.name + ' · 当前版本 v' + r.adapter.version);\n      await loadList(id);\n    }catch(e){ setMsg('保存失败：' + e.message, true); }\n  };\n  async function runMode(mode){\n    const id = $('ucSel').value;\n    if(!id) return;\n    setMsg(mode === 'commit' ? '正在执行拉取并落库至扩展台账...' : '正在试跑预检...');\n    try{\n      const r = await ctx.callPlugin('run_adapter', {\n        id, mode, overrides: { endpointUrl: $('ucUrl').value, targetNamespace: $('ucNs').value }\n      });\n      const rows = r.items || [];\n      setMsg((mode === 'commit' ? '✅ 已落库 ' + (r.committedCount || 0) + ' 条至 ds_ext_records [' + r.namespace + ']' : '🔍 试跑成功，解析到 ' + rows.length + ' 条记录（未落库）'));\n      $('ucOut').innerHTML = rows.length ? '<table class=\"uc-tbl\"><thead><tr><th>记录ID</th><th>标题</th><th>分类</th><th>状态</th></tr></thead><tbody>' + rows.map(it => '<tr><td>'+esc(it.recordId)+'</td><td>'+esc(it.title)+'</td><td>'+esc(it.category)+'</td><td>'+esc(it.status)+'</td></tr>').join('') + '</tbody></table>' : '';\n      if(mode === 'commit' && ctx.refreshDatasources) await ctx.refreshDatasources();\n    }catch(e){ setMsg('运行失败：' + e.message, true); }\n  }\n  $('ucBtnPrev').onclick = () => runMode('preview');\n  $('ucBtnCommit').onclick = () => runMode('commit');\n  loadList();\n}"
+  },
+  "backend": {
+    "kind": "inline_python",
+    "actions": [
+      {
+        "id": "list_adapters",
+        "label": "查询已注册数据源接入器列表",
+        "code": "def handle(payload, ctx):\n    return {'adapters': ctx['list_connectors']()}\n"
+      },
+      {
+        "id": "save_adapter",
+        "label": "校验并保存接入器代码（自动递增语义化版本）",
+        "code": "def handle(payload, ctx):\n    aid = str(payload.get('id') or '').strip()\n    saved = ctx['save_connector'](aid, payload)\n    return {'adapter': saved}\n"
+      },
+      {
+        "id": "run_adapter",
+        "label": "执行数据源接入器（试跑预检 / 落库同步）",
+        "code": "def handle(payload, ctx):\n    aid = str(payload.get('id') or '').strip()\n    mode = str(payload.get('mode') or 'preview')\n    ov = payload.get('overrides') if isinstance(payload.get('overrides'), dict) else None\n    return ctx['run_connector'](aid, mode, ov)\n"
+      }
+    ]
+  }
+}

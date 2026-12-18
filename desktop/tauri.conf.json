@@ -1,0 +1,10 @@
+{
+  "productName": "CanvasDesk",
+  "version": "0.8.0",
+  "identifier": "app.canvasdesk.studio",
+  "app": { "windows": [] },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png", "icons/icon.ico"]
+  }
+}

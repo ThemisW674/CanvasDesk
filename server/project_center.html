@@ -1,0 +1,19 @@
+<!-- Embedded by the project center. The standalone file has no project API. -->
+<template id="createProject">
+  <div class="ws-form-grid">
+    <label>项目名称<input name="project" maxlength="60" placeholder="例如，客户管理" required autofocus></label>
+    <label>项目起点<select name="starter"></select></label>
+    <label>项目数据库<select name="engine"><option value="sqlite">SQLite · 独立文件</option><option value="postgresql">PostgreSQL · 独立 Schema</option></select></label>
+    <label>独立端口（可选）<input name="port" type="number" min="1024" max="65535"></label>
+  </div>
+  <p id="pg"></p>
+  <label class="ws-inline"><input type="checkbox" name="demo">填入系统示例数据</label>
+  <p id="startHint"></p>
+</template>
+<template id="releaseProject">
+  <label class="ws-option"><input type="radio" name="mode" value="clean" checked><span>干净发布<small>保留应用设置、页面与结构。新库不填入示例或业务记录。</small></span></label>
+  <label class="ws-option"><input type="radio" name="mode" value="copy"><span>带现有数据发布<small>复制当前接入器版本的导入数据、台账、指标、扩展记录与流程历史，后续分别写入。</small></span></label>
+  <label class="ws-option"><input type="radio" name="mode" value="link"><span>继续使用原库<small>两边共用业务数据。一端新增、修改或删除，另一端同步生效。</small></span></label>
+  <p>发布已保存页面、应用配置和项目全部接入器的当前版本，包括代码及接口地址。接入器凭据需在运行环境单独设置。独立库不复制其他远程数据源、服务凭据和审计日志。请检查手填内容、自定义设置和代码。浏览器挂载目录需单独关联。</p>
+  <label class="ws-inline"><input type="checkbox" name="agree" required>已确认数据范围及写入影响</label>
+</template>

@@ -1,0 +1,44 @@
+# Local runtime & secrets
+.env
+storage/
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node / Frontend builds
+node_modules/
+dist/
+build/
+.turbo/
+
+# Desktop shell
+/desktop/target/
+/desktop/gen/
+
+# Local-only settings and optional assets
+.env.*
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.db-*
+*.sqlite*
+*.zip
+.vscode/
+.idea/
+CanvasDesk Data/
+backups/
+source-snapshots/
+extensions/private*
+private-registry/
+uploads/

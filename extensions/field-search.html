@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>字段搜索与积木组合 · CanvasDesk</title>
+<style>
+:root{color-scheme:light dark;--ink:#182943;--muted:#52657e;--line:#dae3ef;--edge:#a3b4cc;--paper:#fff;--shade:#f5f8fc;--base:#eaf1fc;--accent:#155bce;--tint:#e6efff;--mark:#ffedab;--lift:0 12px 32px #2745740e,0 2px 6px #27457407}
+@media(prefers-color-scheme:dark){
+ :root{--ink:#e8f0ff;--muted:#b2c4dd;--line:#30415c;--edge:#627898;--paper:#172338;--shade:#1c2b42;--base:#0f192c;--accent:#92bdff;--tint:#203f6c;--mark:#60501b;--lift:none}
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:18px}
+body{margin:0;color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;background:linear-gradient(var(--base),var(--shade) 630px)}
+header{border-bottom:1px solid var(--line);background:var(--paper)}
+main,nav{width:min(1100px,92%);margin:auto}
+nav,.flex,.segment,button,.find,.text,.check{display:flex;align-items:center;gap:8px}
+nav{height:58px;gap:24px}
+.brand{font-size:19px;font-weight:700;letter-spacing:-.03em;margin-right:auto}
+.brand svg{width:28px;height:28px;color:var(--accent)}
+nav a{color:var(--muted);text-decoration:none;font-weight:550}
+nav a:hover{color:var(--accent)}
+main{padding:36px 0 64px}
+h1,h2,h3,p,dl,dd{margin:0}
+h1{font-size:clamp(24px,3vw,32px);line-height:1.3;letter-spacing:-.035em}
+h2,h3{font-size:17px;line-height:1.45}
+p,dd,small{color:var(--muted)}
+small{font-size:13px}
+.intro{margin:8px 0 22px}
+svg{height:18px;width:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,input{font:inherit;color:inherit}
+button{justify-content:center;border:0;cursor:pointer;white-space:nowrap;min-height:34px;padding:0 10px;border-radius:8px;background:none;transition:background .16s,color .16s}
+button:hover{background:var(--tint);color:var(--accent)}
+button:focus-visible,a:focus-visible,summary:focus-visible,input[type=checkbox]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.spread{justify-content:space-between}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) 318px;background:var(--paper);box-shadow:var(--lift);border:1px solid var(--line);border-radius:18px}
+.stage,aside{min-width:0;padding:24px}
+aside{background:var(--shade);border-left:1px solid var(--line);border-radius:0 18px 18px 0}
+.subtitle{min-height:34px}
+h2 svg{color:var(--accent);width:20px;height:20px}
+.segment{padding:3px;background:var(--base);border-radius:10px;gap:2px}
+.segment button{flex:1;min-height:30px;font-size:13px;font-weight:550;padding:0 12px;border-radius:7px}
+.segment [aria-pressed=true]{color:var(--accent);background:var(--paper);box-shadow:0 1px 4px #1638621a}
+.query{margin:22px 0 18px;flex-wrap:wrap;gap:12px}
+.find{gap:0;flex:1;min-width:235px}
+.pick{position:relative;flex:none}
+#scope,.text{background:var(--paper);border:1px solid var(--edge);height:38px}
+#scope{border-radius:9px 0 0 9px;justify-content:space-between;min-width:110px;background:var(--shade)}
+#scope svg{width:14px;color:var(--muted)}
+#scope[aria-expanded=true]{background:var(--tint);color:var(--accent)}
+.text{flex:1;min-width:0;border-radius:0 9px 9px 0;padding:0 10px;margin-left:-1px}
+.text svg{color:var(--muted)}
+.text input{width:100%;min-width:0;outline:none;background:transparent;border:0;padding:0}
+.text:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--tint);z-index:1}
+.find.apart{gap:10px}
+.apart #scope,.apart .text{border-radius:9px;margin:0}
+.pop{position:absolute;top:calc(100% + 6px);width:212px;left:0;padding:6px;background:var(--paper);border-radius:13px;box-shadow:0 6px 28px #142b5433;border:1px solid var(--line);z-index:3;animation:appear .16s ease-out}
+@keyframes appear{from{opacity:0;transform:translateY(-4px)}}
+.pop button{width:100%;justify-content:flex-start;min-height:35px}
+.pop button[aria-pressed=true]{color:var(--accent);font-weight:600}
+.pop button[aria-pressed=true]::after{content:'✓';margin-left:auto}
+.pop small{display:block;padding:5px 10px}
+.pop hr{border:none;border-top:1px solid var(--line);margin:5px 4px}
+.check{cursor:pointer;min-height:34px}
+.pop .check{padding:0 10px}
+input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0}
+#count{margin-left:auto;color:var(--muted)}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}
+th,td{padding:10px 12px;border-bottom:1px solid var(--line)}
+th{background:var(--shade);color:var(--muted);font-weight:550;font-size:13px;border-top:1px solid var(--line)}
+td:first-child{font-weight:550}
+th:last-child,td:last-child{text-align:right}
+td.empty{text-align:center;padding:28px 8px;font-weight:400}
+mark{background:var(--mark);color:inherit;border-radius:3px;padding:1px 0}
+#total{font-weight:600;background:var(--shade)}
+.hint{font-size:13px;margin-top:17px;line-height:1.7}
+.link{color:var(--accent);font-size:13px;min-height:32px;padding:0 5px}
+fieldset{border:0;margin:16px 0 0;padding:0;min-width:0}
+legend{padding:0 0 6px;font-weight:600}
+#rule{margin:7px 0 0;display:block;min-height:42px}
+aside .check{margin:12px 0}
+.actions{border-top:1px solid var(--line);padding-top:14px}
+.primary{width:100%;background:#175fd6;color:white;font-weight:600;min-height:38px}
+.primary:hover{background:#104fb8;color:white}
+.actions small{display:block;margin-top:7px}
+.notes{margin-top:35px}
+.row{display:grid;grid-template-columns:215px minmax(0,1fr);gap:20px;padding:23px 0;border-top:1px solid var(--line)}
+.row:first-child{border:0;padding-top:0}
+dl{display:grid;grid-template-columns:100px 1fr;gap:10px 16px}
+dt{font-weight:600}
+details{margin-top:15px}
+details dl{margin:12px 0}
+summary{font-weight:600;color:var(--accent);cursor:pointer}
+details p{margin-top:9px}
+@media(max-width:930px){
+ .lab{grid-template-columns:minmax(0,1fr) 274px}
+ .stage,aside{padding:18px}
+ th,td{padding:9px 6px}
+ .segment button{padding:0 7px}
+ .row{grid-template-columns:180px 1fr}
+}
+@media(max-width:815px){
+ .lab{display:block}
+ aside{border:0;border-top:1px solid var(--line);border-radius:0 0 18px 18px}
+ #rule{min-height:0}
+ .row{display:block}
+ .row h2{margin-bottom:12px}
+ main{padding-top:24px}
+}
+@media(max-width:540px){
+ nav{gap:15px;font-size:13px}
+ .stage,aside{padding:15px}
+ .query{gap:8px;margin:14px 0 8px}
+ .find{flex-basis:100%}
+ th,td{font-size:13px;padding:8px 4px}
+ .text{gap:5px;padding:0 7px}
+ .text svg{display:none}
+ #scope{min-width:97px;padding:0 7px}
+ .pop button,.check,.segment button{min-height:38px}
+ dl{grid-template-columns:72px 1fr;gap:12px}
+ .brand{font-size:17px;gap:5px}
+ #count{font-size:13px}
+ .stage .subtitle{flex-wrap:wrap}
+}
+@media(max-width:400px){
+ .stage,aside{padding:12px}
+ nav{gap:9px}
+ th,td{padding:8px 2px}
+ .brand svg{width:21px;height:21px}
+ h2{font-size:16px}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><nav>
+ <div class="flex brand"><svg viewBox="0 0 28 28" aria-hidden="true" stroke="none" style="stroke:none;fill:currentColor"><rect x="2" y="2" width="11" height="24" rx="3"/><rect x="15" y="2" width="11" height="11" rx="3" opacity=".62"/><rect x="15" y="15" width="11" height="11" rx="3"/></svg>CanvasDesk</div>
+ <a href="#rules">组合规则</a><a href="#build">开发顺序</a>
+</nav></header>
+<main>
+ <h1>把下拉菜单和搜索框拼成一个积木</h1>
+ <p class="intro">试着保留关键词「星河」，在搜索框左侧切换「项目名称」和「负责团队」，看看哪几行会留下来。</p>
+ <section class="lab" aria-label="字段搜索组合试用">
+  <div class="stage">
+   <div class="flex spread subtitle">
+    <h2 class="flex"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 10v10"/></svg>项目台账</h2>
+    <div class="segment" role="group" aria-label="切换示例台账"><button data-book="0">台账 A</button><button data-book="1">台账 B</button></div>
+   </div>
+   <div class="flex query">
+    <div class="find" id="searchBox">
+     <div class="pick">
+      <button id="scope" aria-expanded="false" aria-controls="popup"><span id="selection"></span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="m3 6 5 5 5-5"/></svg></button>
+      <div class="pop" id="popup" hidden></div>
+     </div>
+     <label class="text"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.7"/><path d="m15 15 6 6"/></svg><input id="keyword" type="search" aria-label="关键词" placeholder="输入关键词" autocomplete="off"></label>
+    </div>
+    <button class="link" id="clear">重置查询</button><span id="count" role="status"></span>
+   </div>
+   <table aria-label="项目台账示例">
+    <thead><tr><th>项目名称</th><th>负责团队</th><th>阶段</th><th>金额（万元）</th></tr></thead>
+    <tbody id="results"></tbody>
+    <tfoot id="total"><tr><td colspan="3">命中合计（万元）</td><td id="sum"></td></tr></tfoot>
+   </table>
+   <p class="hint" id="logic"></p>
+  </div>
+  <aside>
+   <div class="flex spread subtitle"><h2>编辑组合</h2><button class="link" id="reset">还原示例</button></div>
+   <fieldset><legend>下拉菜单的作用</legend>
+    <div class="segment"><button data-mode="field">选字段搜索</button><button data-mode="value">选值筛选</button></div>
+    <small id="rule"></small>
+   </fieldset>
+   <fieldset><legend>控件外观</legend>
+    <div class="segment"><button data-join="yes"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M10 5v14"/></svg>拼接</button><button data-join="no"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="1" y="5" width="7" height="14" rx="2"/><rect x="12" y="5" width="11" height="14" rx="2"/></svg>分开</button></div>
+   </fieldset>
+   <label class="check"><input id="showTotal" type="checkbox">在表尾添加命中合计</label>
+   <div class="actions">
+    <button id="save" class="primary">保存为常用组合</button>
+    <button id="apply" class="link" hidden></button>
+    <small id="message" role="status">本页可暂存一套配置，换表试用。刷新后清空，示例数据均为虚构。</small>
+   </div>
+  </aside>
+ </section>
+ <article class="notes">
+  <section class="row" id="rules"><h2>什么时候算一个积木？</h2>
+   <dl>
+    <dt>调外观</dt><dd>只想换圆角、边框或宽度，存为样式。切换上面的「拼接 / 分开」，查询结果保持不变。</dd>
+    <dt>一起工作</dt><dd>下拉菜单指定字段，输入框提供关键词。两个输入共同生成一条查询条件。比如选「负责团队」并输入「星河」，就能找出团队名称包含「星河」的项目。</dd>
+    <dt>保存复用</dt><dd>选中搜索控件，可存成「字段搜索」。连表格和合计一起选，可存成「常用台账」。整页保存则进入「模板」。</dd>
+    <dt>换表使用</dt><dd>保留布局、默认设置和内部连接。新表提供可用字段，缺少的字段标为待匹配。新实例独立修改，不带原表数据或上次的关键词。</dd>
+   </dl>
+  </section>
+  <section class="row"><h2>常用功能怎么添加？</h2>
+   <dl>
+    <dt>直接使用</dt><dd>选中表格，点「＋ 添加功能 → 字段搜索」。系统在表头放好控件，自动关联这张表。空表也能先排版，接入数据后再选字段。</dd>
+    <dt>自己搭配</dt><dd>从「积木」取下拉菜单和输入框，选择「按字段搜索」并指定目标。与直接添加使用同一套配置。普通贴边只调整排版。</dd>
+    <dt>我的常用</dt><dd>保存到「组合 → 我的常用」。再次插入时只需指定目标表，想微调时可进入组合单独改一个控件。</dd>
+   </dl>
+  </section>
+  <section class="row" id="build"><h2>先做组合，再补能力</h2>
+   <div>
+    <dl>
+     <dt>先验证</dt><dd>用字段搜索跑通选择字段、输入关键词、重置和换表。将搜索范围与表格列的显隐分开，搜索始终受字段权限约束。</dd>
+     <dt>再复用</dt><dd>用同样的方式搭出「起止日期」和「数值范围」。先做这几种常用搭配，等出现重复需求再提炼通用编辑操作。</dd>
+     <dt>开发边界</dt><dd>已有积木能表达的功能，优先保存组合。缺少通用能力时补基础积木。专业算法由「代码」提供扩展，按实际用途在积木中调用。</dd>
+    </dl>
+    <details><summary>查看底层七类与十二种基础积木</summary>
+     <dl>
+      <dt>布局</dt><dd>容器负责摆放控件。表头、表尾都可以指定放置位置。</dd>
+      <dt>交互</dt><dd>按钮发出事件，输入提供参数。下拉菜单和文本框都属于输入。</dd>
+      <dt>展示</dt><dd>值显示、记录视图、图表分别呈现指标、明细和趋势。表格属于记录视图。</dd>
+      <dt>数据读取</dt><dd>读取按条件提供数据和字段。连接配置归「资源」管理。</dd>
+      <dt>计算</dt><dd>运算负责筛选和汇总。命中合计只使用筛选后的记录。</dd>
+      <dt>流程编排</dt><dd>触发、分支、等待用来组织多步任务。简单的字段搜索无需编排流程。</dd>
+      <dt>执行动作</dt><dd>命令执行导出、保存等操作。保存组合时不复制用户权限。</dd>
+     </dl>
+     <p>新增组合时只声明它需要什么、输出什么、允许修改哪些选项。字段搜索需要目标表提供的可用字段，输出查询条件，允许修改可搜范围与外观。</p>
+    </details>
+   </div>
+  </section>
+ </article>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const names = ['项目名称','负责团队','阶段'];
+const books = [
+  [['星河广场','海棠组','立项',1160],['北岸新城','星河组','在审',830],['星河中心','云帆组','在审',690],['清泉公园','远山组','完成',930],['文澜书院','海棠组','立项',350],['南湖中心','云帆组','完成',420]],
+  [['晴川大厦','石桥组','在审',870],['星河书店','新月组','立项',230],['东湾港','星河组','完成',560],['花园新村','星河组','立项',730],['山海剧场','新月组','在审',450]]
+];
+function defaults() {
+  return {mode:'field',join:'yes',fields:[0,1,2],sum:true};
+}
+let state, active, saved;
+const current = () => state[active];
+const config = () => current().config;
+const popup = $('popup');
+function reset() {
+  active = 0;
+  saved = null;
+  state = [{config:defaults(),kw:'星河',scope:''},{config:{...defaults(),mode:'value',join:'no',sum:false},kw:'',scope:''}];
+  $('message').textContent = '本页可暂存一套配置，换表试用。刷新后清空，示例数据均为虚构。';
+  render();
+}
+function render() {
+  const {kw,scope} = current();
+  const c = config();
+  const fieldMode = c.mode === 'field';
+  for(const [key,value] of Object.entries({book:String(active),mode:c.mode,join:c.join})) {
+    document.querySelectorAll('[data-'+key+']').forEach(b => b.setAttribute('aria-pressed',String(b.dataset[key] === value)));
+  }
+  $('keyword').value = kw;
+  $('showTotal').checked = c.sum;
+  $('total').hidden = !c.sum;
+  $('searchBox').classList.toggle('apart',c.join==='no');
+  $('selection').textContent = fieldMode ? (scope === '' ? '全部可搜字段' : names[scope]) : scope || '全部阶段';
+  $('rule').textContent = fieldMode ? '下拉决定查哪一列。点开菜单中的「字段设置」可调整可搜范围。' : '下拉按阶段筛选，关键词单独搜索。两项条件同时满足才保留。';
+  $('apply').hidden = !saved;
+  $('apply').textContent = '将已存组合应用到台账 ' + (active ? 'A' : 'B') + ' →';
+  const q = kw.trim().toLowerCase();
+  const fields = fieldMode && scope !== '' ? [scope] : c.fields;
+  const matches = books[active].filter(row =>
+    (fieldMode || !scope || row[2]===scope) && fields.some(i=>row[i].includes(q))
+  );
+  const body = $('results');
+  body.replaceChildren();
+  for (const row of matches) {
+    const tr = body.insertRow();
+    row.forEach((v,i) => {
+      const td = tr.insertCell();
+      const idx = q && fields.includes(i) ? v.indexOf(q) : -1;
+      if (idx === -1) td.textContent = v.toLocaleString('zh-CN');
+      else {
+        const tag = document.createElement('mark');
+        tag.textContent = v.slice(idx,idx+q.length);
+        td.append(v.slice(0,idx),tag,v.slice(idx+q.length));
+      }
+    });
+  }
+  if(!matches.length) {
+    const cell = body.insertRow().insertCell();
+    cell.className = 'empty';
+    cell.colSpan = 4;
+    cell.textContent = '没有匹配项目，试试重置查询';
+  }
+  $('sum').textContent = matches.reduce((total,row)=>total+row[3],0).toLocaleString('zh-CN');
+  $('count').textContent = '命中 ' + matches.length + ' / ' + books[active].length + ' 条';
+  const target = active ? '台账 B' : '台账 A';
+  const stage = !fieldMode && scope ? '阶段为「'+scope+'」，' : '';
+  $('logic').textContent = target+' · '+stage+'在'+fields.map(i=>'「'+names[i]+'」').join('、')+'中搜索。'+(q ? '高亮显示命中的文字。' : '');
+}
+function closeMenu(focus = false) {
+  popup.hidden = true;
+  $('scope').setAttribute('aria-expanded','false');
+  if(focus) $('scope').focus();
+}
+function menuButton(text,action,checked) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  if(checked !== undefined) b.setAttribute('aria-pressed',String(checked));
+  b.onclick = action;
+  popup.append(b);
+  return b;
+}
+function showMenu(settings = false) {
+  const c = config();
+  popup.replaceChildren();
+  popup.hidden = false;
+  $('scope').setAttribute('aria-expanded','true');
+  if(settings) {
+    menuButton('‹  返回字段选择',()=>showMenu()).focus();
+    const note = document.createElement('small');
+    note.textContent = '至少保留一个可搜字段';
+    popup.append(note);
+    names.forEach((name,i) => {
+      const label = document.createElement('label');
+      label.className = 'check';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = c.fields.includes(i);
+      check.onchange = () => {
+        const checks = popup.querySelectorAll('input');
+        c.fields = names.map((_,j)=>j).filter(j=>checks[j].checked);
+        if(!c.fields.includes(current().scope)) current().scope = '';
+        preventEmpty();
+        render();
+      };
+      label.append(check,name);
+      popup.append(label);
+    });
+    function preventEmpty() {
+      popup.querySelectorAll('input').forEach(cb=>cb.disabled = cb.checked && c.fields.length === 1);
+    }
+    preventEmpty();
+    menuButton('完成',()=>closeMenu(true)).className='link';
+    return;
+  }
+  const fieldMode = c.mode === 'field';
+  const options = fieldMode ? c.fields : [...new Set(books[active].map(r=>r[2]))];
+  for(const value of ['',...options]) {
+    const text = fieldMode ? (value==='' ? '全部可搜字段' : names[value]) : value || '全部阶段';
+    menuButton(text,()=>{current().scope=value; closeMenu(true); render();},current().scope===value);
+  }
+  if(fieldMode) {
+    popup.append(document.createElement('hr'));
+    menuButton('字段设置…',()=>showMenu(true));
+  }
+  popup.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+}
+$('scope').onclick = () => popup.hidden ? showMenu() : closeMenu();
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('.pick')) closeMenu();});
+document.addEventListener('focusin',e=>{if(!e.target.closest('.pick')) closeMenu();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!popup.hidden) closeMenu(true);});
+$('keyword').oninput = e=>{current().kw=e.target.value;render();};
+$('clear').onclick = ()=>{current().kw=''; current().scope='';render();$('keyword').focus();};
+$('showTotal').onchange = e=>{config().sum=e.target.checked;render();};
+document.querySelectorAll('[data-book]').forEach(b=>b.onclick=()=>{active=Number(b.dataset.book);render();});
+document.querySelectorAll('[data-join]').forEach(b=>b.onclick=()=>{config().join=b.dataset.join;render();});
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
+  if(config().mode!==b.dataset.mode) {config().mode=b.dataset.mode;current().scope='';render();}
+});
+$('reset').onclick = reset;
+$('save').onclick = ()=>{
+  saved = structuredClone(config());
+  $('message').textContent = '已暂存外观、下拉用途、可搜字段与合计设置。刷新后清空。';
+  render();
+};
+$('apply').onclick = ()=>{
+  active = 1-active;
+  state[active]={config:structuredClone(saved),scope:'',kw:''};
+  $('message').textContent = '已套用到台账 '+(active?'B':'A')+'。保留新表的数据，清空临时查询条件。';
+  render();
+};
+reset();
+</script>
+</body>
+</html>

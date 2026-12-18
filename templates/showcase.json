@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "name": "CanvasDesk · 界面精选",
+  "items": [
+    {
+      "name": "发行项目台账", "layout": "side", "theme": "navy_workbench", "density": "tight",
+      "palette": {"sidebarBg": "#142A4D", "canvasBg": "#EDF2FA", "surfaceBg": "#FFFFFF", "accentColor": "#2461CC"},
+      "menu": [
+        {"label": "项目台账", "icon": "table", "group": "发行管理"},
+        {"label": "日程跟踪", "icon": "clock", "group": "发行管理"},
+        {"label": "进度分析", "icon": "chart", "group": "统计"}
+      ]
+    },
+    {
+      "name": "团队协作空间", "layout": "side", "theme": "pine", "density": "normal",
+      "palette": {"sidebarBg": "#15473E", "canvasBg": "#ECF4EF", "surfaceBg": "#FFFFFF", "accentColor": "#087664"},
+      "menu": [
+        {"label": "工作清单", "icon": "grid", "group": "协作"},
+        {"label": "团队动态", "icon": "bolt", "group": "协作"},
+        {"label": "文档库", "icon": "guide", "group": "资料"}
+      ]
+    },
+    {
+      "name": "业务运营中心", "layout": "split", "theme": "classic_blue", "density": "normal",
+      "palette": {"sidebarBg": "#F8FAFF", "canvasBg": "#EDF2FA", "surfaceBg": "#FFFFFF", "accentColor": "#335ACB"},
+      "menu": [
+        {"label": "任务总览", "icon": "home", "group": "业务"},
+        {"label": "审批队列", "icon": "layers", "group": "业务"},
+        {"label": "运营报表", "icon": "chart", "group": "分析"}
+      ]
+    },
+    {
+      "name": "定价研究室", "layout": "split", "theme": "graphite", "density": "tight",
+      "palette": {"sidebarBg": "#222737", "canvasBg": "#151924", "surfaceBg": "#262D3C", "accentColor": "#B4BBFF"},
+      "menu": [
+        {"label": "定价台账", "icon": "table", "group": "估值"},
+        {"label": "曲线监测", "icon": "chart", "group": "估值"},
+        {"label": "可比分析", "icon": "layers", "group": "研究"}
+      ]
+    },
+    {
+      "name": "产品门户", "layout": "top", "theme": "minimal", "density": "loose",
+      "palette": {"sidebarBg": "#FFFFFF", "canvasBg": "#F1F5FA", "surfaceBg": "#FFFFFF", "accentColor": "#205BBB"},
+      "menu": [
+        {"label": "产品首页", "icon": "home", "group": ""},
+        {"label": "更新动态", "icon": "bolt", "group": ""},
+        {"label": "使用文档", "icon": "guide", "group": ""}
+      ]
+    },
+    {
+      "name": "服务大厅", "layout": "top", "theme": "pine", "density": "normal",
+      "palette": {"sidebarBg": "#164343", "canvasBg": "#EFF6F3", "surfaceBg": "#FFFFFF", "accentColor": "#086761"},
+      "menu": [
+        {"label": "服务目录", "icon": "grid", "group": ""},
+        {"label": "办理进度", "icon": "clock", "group": ""},
+        {"label": "帮助中心", "icon": "guide", "group": ""}
+      ]
+    },
+    {
+      "name": "交易监控大屏", "layout": "board", "theme": "midnight_liquid", "density": "tight",
+      "palette": {"sidebarBg": "#101F35", "canvasBg": "#081420", "surfaceBg": "#142840", "accentColor": "#5DCDEB"},
+      "menu": [
+        {"label": "交易概览", "icon": "table", "group": ""},
+        {"label": "行情监测", "icon": "bolt", "group": ""},
+        {"label": "成交分析", "icon": "chart", "group": ""}
+      ]
+    },
+    {
+      "name": "经营快报", "layout": "board", "theme": "minimal", "density": "normal",
+      "palette": {"sidebarBg": "#FFFFFF", "canvasBg": "#F6F3ED", "surfaceBg": "#FFFFFF", "accentColor": "#B55019"},
+      "menu": [
+        {"label": "经营总览", "icon": "home", "group": ""},
+        {"label": "目标追踪", "icon": "clock", "group": ""},
+        {"label": "趋势洞察", "icon": "chart", "group": ""}
+      ]
+    },
+    {
+      "name": "个人博客", "layout": "article", "theme": "paper", "density": "loose",
+      "palette": {"sidebarBg": "#F6F0E4", "canvasBg": "#FAF8F3", "surfaceBg": "#FFFEFA", "accentColor": "#865936"},
+      "menu": [
+        {"label": "最新随笔", "icon": "page", "group": "文章"},
+        {"label": "专题归档", "icon": "layers", "group": "文章"},
+        {"label": "作者简介", "icon": "home", "group": "关于"}
+      ]
+    },
+    {
+      "name": "团队知识库", "layout": "article", "theme": "classic_blue", "density": "normal",
+      "palette": {"sidebarBg": "#F3F6FF", "canvasBg": "#F7F9FD", "surfaceBg": "#FFFFFF", "accentColor": "#4058AE"},
+      "menu": [
+        {"label": "快速入门", "icon": "guide", "group": "手册"},
+        {"label": "操作指引", "icon": "page", "group": "手册"},
+        {"label": "常见问题", "icon": "box", "group": "参考"}
+      ]
+    },
+    {
+      "name": "轻量工具箱", "layout": "float", "theme": "minimal", "density": "normal",
+      "palette": {"sidebarBg": "#FFFFFF", "canvasBg": "#F3F1FC", "surfaceBg": "#FFFFFF", "accentColor": "#7442C2"},
+      "menu": [
+        {"label": "工具目录", "icon": "grid", "group": ""},
+        {"label": "最近使用", "icon": "clock", "group": ""},
+        {"label": "收藏夹", "icon": "box", "group": ""}
+      ]
+    },
+    {
+      "name": "夜间专注台", "layout": "float", "theme": "graphite", "density": "tight",
+      "palette": {"sidebarBg": "#263334", "canvasBg": "#121A1D", "surfaceBg": "#1C282B", "accentColor": "#71DBC1"},
+      "menu": [
+        {"label": "待办清单", "icon": "table", "group": ""},
+        {"label": "快速记录", "icon": "page", "group": ""},
+        {"label": "效率分析", "icon": "chart", "group": ""}
+      ]
+    }
+  ]
+}
