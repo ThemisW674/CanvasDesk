@@ -36,6 +36,16 @@ jobs:
               assert not z.testzip()
               assert not any(n.lower().endswith((".db",".sqlite",".env",".log",".pem",".key")) or "/private-" in n or "CanvasDesk Data/" in n for n in z.namelist())
               assert any(n.endswith("/CanvasDesk.exe" if win else "/MacOS/CanvasDesk") for n in z.namelist())
+              prefix, = [n.removesuffix("server/host.py") for n in z.namelist() if n.endswith("/server/host.py")]
+              for name in z.namelist():
+                  if name.startswith(prefix) and not name.endswith("/"):
+                      rel = name[len(prefix):]
+                      if rel.startswith(("extensions/", "server/", "scripts/runtime/", "templates/", "prototypes/", "docs/")):
+                          assert z.read(name) == pathlib.Path(rel).read_bytes(), rel
+              import hashlib, json
+              registry = json.loads(z.read(prefix + "extensions/registry.json"))["runtime"]
+              for name, expected in registry["hashes"].items():
+                  assert hashlib.sha256(z.read(prefix + "extensions/" + name)).hexdigest() == expected, name
           host, = dist.rglob("canvasdesk-host.exe" if win else "canvasdesk-host")
           with tempfile.TemporaryDirectory() as tmp:
               p = subprocess.Popen([str(host.resolve()), "--desktop", tmp], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
