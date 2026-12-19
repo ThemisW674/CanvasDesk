@@ -1,2 +1,5 @@
 pyinstaller==6.22.3
 psycopg[binary]==3.3.10
+
+# Signature verification for project library snapshots
+cryptography==46.0.5

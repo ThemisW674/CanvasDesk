@@ -47,6 +47,8 @@ jobs:
               for name, expected in registry["hashes"].items():
                   assert hashlib.sha256(z.read(prefix + "extensions/" + name)).hexdigest() == expected, name
           host, = dist.rglob("canvasdesk-host.exe" if win else "canvasdesk-host")
+          import sys
+          subprocess.run([sys.executable, "scripts/check_library.py", "extensions", str(host.resolve())], check=True)
           with tempfile.TemporaryDirectory() as tmp:
               p = subprocess.Popen([str(host.resolve()), "--desktop", tmp], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
               try:

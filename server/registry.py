@@ -300,7 +300,10 @@ def install_registry_item(
         )
         return {"ok": True, "kind": "connector_adapter", "adapter": saved, "version": ver}
 
-    # Default: universal_pack (.cdblock.json)
+    return _install_pack(store, source_id, item_id, obj, ver, actual_sha, force, operator)
+
+
+def _install_pack(store, source_id, item_id, obj, ver, actual_sha, force, operator):
     existing = store.get_plugin(str(obj.get("id") or item_id))
     if existing and existing.get("locallyModified") and not force:
         return {
@@ -387,3 +390,62 @@ def enable_local_pack(store, item_id, digest):
         result = install_registry_item(store, src, item_id)
         return {"ok": True} if result.get("ok") else result
     raise ValueError("服务端未提供同版组件，不能从浏览器安装代码。")
+
+
+def verify_library(files):
+    """Accept only a complete signed public release. Never accept helper modules or private catalogs."""
+    import base64
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        from cryptography.exceptions import InvalidSignature
+    except ImportError:
+        raise ValueError("在线安装需要 cryptography，请安装 server/requirements.txt 中的依赖。") from None
+    if not isinstance(files, dict) or not all(isinstance(v, str) for v in files.values()):
+        raise ValueError("组件内容无效")
+    try:
+        raw = files["registry.json"].encode()
+        key = Ed25519PublicKey.from_public_bytes(base64.b64decode("6omDiznzQM/A2QpIfo03ajbH84wqVBqrHCOgMtAn9Ok="))
+        key.verify(base64.b64decode(files["runtime.sig"].strip(), validate=True), raw)
+        manifest = json.loads(raw)
+        runtime = manifest["runtime"]
+        minimum = tuple(map(int, manifest.get("minHostVersion", "0.0.0").split(".")))
+        if (manifest["registryId"] != "canvasdesk_advanced" or runtime["apiVersion"] != 1
+                or len(minimum) != 3 or minimum > (0, 8, 1)):
+            raise ValueError("请升级 CanvasDesk 后再安装此版本")
+        hashes = dict(runtime["hashes"])
+        catalog, = runtime["catalogs"]
+        if catalog.get("optional") or catalog["file"] != "core-registry.json":
+            raise ValueError("仅支持公开目录")
+        hashes[catalog["file"]] = catalog["sha256"]
+        for item in json.loads(files[catalog["file"]])["items"]:
+            if item.get("file"):
+                hashes[item["file"]] = item["sha256"]
+        if set(files) != set(hashes) | {"registry.json", "runtime.sig"}:
+            raise ValueError("文件集合不匹配")
+        for name, digest in hashes.items():
+            if (not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(?:js|css|html|json)", name)
+                    or name.lower().startswith("private") or sha256_bytes(files[name].encode()) != digest):
+                raise ValueError("组件摘要不匹配")
+    except (InvalidSignature, KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValueError("进阶库签名、宿主版本或文件校验失败，请核对来源及客户端版本。") from exc
+
+
+def enable_pinned_pack(store, files, item_id, digest, operator):
+    """Use the project snapshot, never fetch an unrelated newer payload at activation time."""
+    catalog = json.loads(files["core-registry.json"])
+    src = catalog["registryId"]
+    item = next((i for i in catalog["items"] if i["kind"] == "universal_pack" and i["id"] == item_id), None)
+    if not item or item["sha256"] != digest:
+        raise ValueError("当前项目锁定的进阶库与所选积木不一致，请刷新后重试。")
+    old = store.get_registry_source_secret(src)
+    if old and (not old["enabled"] or old["kind"] != "builtin_core" or
+                _resolve_local_manifest_path(old["url"]) != ROOT_DIR / "extensions/core-registry.json"):
+        raise ValueError("原来源已停用或发生变动，请检查扩展源。")
+    installed = store.get_plugin(item_id)
+    if installed and (installed.get("sourceId") != src or not installed["enabled"]):
+        raise ValueError("已保留停用或不同来源的同名积木。")
+    raw = files[item["file"]].encode()
+    obj = json.loads(raw)
+    if sha256_bytes(raw) != digest or obj["id"] != item_id:
+        raise ValueError("后端积木校验失败。")
+    return _install_pack(store, src, item_id, obj, item["version"], digest, False, operator)

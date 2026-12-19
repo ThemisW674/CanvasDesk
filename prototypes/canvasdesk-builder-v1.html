@@ -904,6 +904,12 @@ dialog.fg-expanded{width:min(1180px,calc(100vw - 24px))}
 .cd-advanced-item b{display:block;margin-bottom:4px}
 @media(max-width:630px){#mountDlg .cd-mount-intro,.cd-advanced-item{flex-wrap:wrap}.cd-advanced-item div{flex-basis:100%}}
 #mountDlg .dlg-b{display:flex;flex-direction:column;gap:12px;font-size:12px}
+.cd-online{border:1px solid var(--border);border-radius:12px;padding:12px;display:grid;gap:9px;background:var(--panel)}
+.cd-online>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cd-online small,.cd-online label{color:var(--muted)}
+.cd-online .sel-in{width:auto;max-width:100%;font-size:12px}
+.cd-online [hidden]{display:none!important}
+.cd-online label{display:flex;align-items:center;gap:5px;margin-right:auto}
 #mountDlg p{margin:0;color:var(--muted);line-height:1.6}
 .cd-mount-intro,.cd-mount-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .cd-mount-intro b{display:block;margin-bottom:4px;color:var(--accent);font-size:13px}
@@ -2048,6 +2054,19 @@ html[data-theme=dark] .ws-desk .kpi-item:not(.ctrl-editable).tone-good .kpi-item
       <button class="btn small" id="mountChoose" type="button">＋ 选择文件夹</button>
       <input id="mountInput" type="file" webkitdirectory multiple hidden>
     </div>
+    <section class="cd-online" aria-label="在线进阶库">
+      <div><b>在线进阶库</b><small id="cdVersions" aria-live="polite"></small></div>
+      <div>
+        <select class="sel-in" id="cdChannel" aria-label="进阶库来源"><option value="official">官方 · CanvasDesk-Blocks</option><option value="mirror">GitHub 签名镜像</option></select>
+        <input class="sel-in" hidden id="cdRepo" aria-label="GitHub 公开仓库" placeholder="所有者/仓库名">
+        <button class="btn small" type="button" id="cdCheck">检查更新</button>
+        <button class="btn small primary" type="button" id="cdInstall" hidden>安装</button>
+        <button class="btn small" type="button" id="cdUndo" hidden>回退</button>
+      </div>
+      <p id="cdReport" role="status">在线库按整套签名更新，项目后端另行启用。</p>
+      <div><label><input type="checkbox" id="cdAuto"> 打开搭建页时检查已订阅的库</label>
+        <button class="btn xs" id="cdOther" type="button">第三方组件源与市场</button></div>
+    </section>
     <div id="mountMessage" role="status" hidden></div>
     <div id="mountList" aria-label="可用来源"></div>
     <section id="advancedBrowser" hidden>
@@ -3858,15 +3877,19 @@ ${safeCss}
   };
   // Only reviewed, signed ES modules share the page. Ordinary packs stay in sandboxed frames.
   const runtimePublicKey = '6omDiznzQM/A2QpIfo03ajbH84wqVBqrHCOgMtAn9Ok=';
-  async function loadRuntime(source, catalog, text, file) {
-    const runtime = catalog.runtime;
+  async function verifyManifest(text, signature) {
     const decode = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
     const normalize = value => value.replace(/\r\n?/g, '\n');
-    const signature = (await (await file('runtime.sig')).text()).trim();
     const key = await crypto.subtle.importKey('raw', decode(runtimePublicKey), 'Ed25519', false, ['verify']);
     if (!await crypto.subtle.verify('Ed25519', key, decode(signature), new TextEncoder().encode(normalize(text)))) {
       throw new Error('原生组件签名校验失败，请检查来源。');
     }
+  }
+  async function loadRuntime(source, catalog, text, file) {
+    const runtime = catalog.runtime;
+    const normalize = value => value.replace(/\r\n?/g, '\n');
+    const signature = (await (await file('runtime.sig')).text()).trim();
+    await verifyManifest(text, signature);
     if (runtime.apiVersion !== 1) throw new Error('当前搭建器不支持此组件接口版本。');
     source.snapshot.set('runtime.sig', signature);
     for (const name of [...runtime.modules, runtime.style, runtime.example].filter(Boolean)) {
@@ -8738,8 +8761,25 @@ ${safeCss}
         }
         return;
       }
-      const saved = await mountStorage();
       const next = new Map();
+      if (project && (project.blockLibrary || !runOnly)) {
+        pinState = await studioRequest(location.pathname+'/library',null,'GET');
+      }
+      let saved = await mountStorage().catch(() => {
+        storageWarning='浏览器挂载记录不可用。';
+        return [];
+      });
+      if(!project)pinState=saved.find(s=>s.id===libraryId)?.pinState || {};
+      if(pinState.current){
+        const source=await fromPin(pinState.current);
+        next.set(source.id,source);
+        folders.set(source.id,onlineFolder(source));
+        if(project?.view.startsWith('v')){
+          refreshMountedSources(next);
+          return;
+        }
+      }
+      saved=saved.filter(record=>!record.pinState && !next.has(record.id));
       const updates = [];
       // Reserve other sources' IDs so a conflicting update cannot disable a working pack.
       const owners = new Map();
@@ -8815,6 +8855,8 @@ ${safeCss}
       storageWarning = '无法读取本地挂载记录。请检查浏览器存储设置。';
     } finally {
       readingFolder = false;
+      resetChannel();
+      if(pinState.current && !runOnly && $('#cdAuto').checked)checkUpdates(true);
       if (mountDialog.open) {
         showMountList();
         mountMessage(mountWarning(), true);
@@ -8877,6 +8919,152 @@ ${safeCss}
     result.found[0].handle = 'local';
     return result;
   }
+
+  const officialRepo = 'github/1502731292'; // Stable public repository ID, independent of owner renames.
+  let officialPath;
+  const libraryId = 'canvasdesk_advanced';
+  const autoKey = 'canvasdesk.blocks.auto' + scope;
+  const channel = $('#cdChannel'), repoInput = $('#cdRepo'), report = $('#cdReport');
+  let pinState = {}, candidate = null, checking = false;
+  const libraryVersion = pin => pin && JSON.parse(pin.files['registry.json']).registryVersion;
+  const selectedRepo = () => channel.value === 'official' ? officialRepo :
+    repoInput.value.trim().replace(/^https:\/\/github\.com\//i,'').replace(/\/$/,'').replace(/\.git$/,'');
+  function compareVersions(a,b) {
+    if (![a,b].every(s => typeof s==='string' && /^\d{1,8}(\.\d{1,8}){2,3}$/.test(s))) throw Error('版本格式无效');
+    const x=a.split('.').map(Number), y=b.split('.').map(Number);
+    for(let i=0;i<4;i++) if((x[i]||0)!==(y[i]||0))return (x[i]||0)-(y[i]||0);
+    return 0;
+  }
+  function validateOnline(manifest) {
+    if(manifest.registryId!==libraryId || manifest.runtime?.apiVersion!==1 ||
+        manifest.runtime.catalogs?.length!==1 || manifest.runtime.catalogs[0].file!=='core-registry.json')
+      throw Error('请选择官方签名的公开进阶库。普通组件包请用「第三方组件源与市场」。');
+    if(compareVersions(manifest.minHostVersion || '0.0.0','0.8.1')>0)
+      throw Error('此版本需要 CanvasDesk '+manifest.minHostVersion+' 或更高版本。');
+    compareVersions(manifest.registryVersion,'0.0.0');
+  }
+  async function fetchAsset(repo,name) {
+    if(!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/.test(repo) ||
+       !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(name) || /^private/i.test(name))throw Error('请填写公开 GitHub 仓库名，例如 所有者/仓库名。');
+    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),20000);
+    try {
+      const res=await fetch('https://raw.githubusercontent.com/'+(repo===officialRepo?officialPath:repo)+'/main/'+name,{
+        signal:ac.signal,cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'
+      });
+      if(!res.ok) throw Error(name+' 下载失败（'+res.status+'）');
+      const blob=await res.blob();
+      if(blob.size>2*1024*1024)throw Error('组件文件超过 2 MB');
+      return blob;
+    } finally { clearTimeout(timer); }
+  }
+  function renderUpdates() {
+    const current=mounted.get(libraryId), version=current?.catalog?.registryVersion;
+    const previous=libraryVersion(pinState.previous);
+    const online=!!current?.online;
+    const pending=candidate && (!version || compareVersions(candidate.registryVersion,version)>0);
+    $('#cdVersions').textContent=(version ? (online?'项目锁定 ':'本地 ')+version : '尚未挂载')+
+      (candidate?'　在线 '+candidate.registryVersion:'');
+    $('#cdInstall').hidden=!pending;
+    $('#cdInstall').textContent=version?'更新整库':'安装并挂载';
+    $('#cdUndo').hidden=!online || (!previous&&!hostContext);
+    $('#cdUndo').textContent=previous?'回退至 '+previous:'切回内置版';
+    for(const id of ['cdChannel','cdRepo','cdCheck','cdInstall','cdUndo','cdOther'])$('#'+id).disabled=checking||readingFolder;
+    $('#cdAuto').disabled=!online;
+    $('#mountLocal').hidden=online||!hostContext||[...mounted.values()].some(s=>s.handle==='local');
+    repoInput.hidden=channel.value==='official';
+  }
+  function resetChannel() {
+    candidate=null;
+    const repo=pinState.current?.repo||officialRepo;
+    channel.value=repo===officialRepo?'official':'mirror';
+    repoInput.value=repo===officialRepo?'':repo;
+    try { $('#cdAuto').checked=!!pinState.current && localStorage.getItem(autoKey)!=='off'; } catch {}
+    renderUpdates();
+  }
+  channel.onchange=repoInput.oninput=()=>{
+    candidate=null;report.textContent='只从公开仓库读取签名清单。';renderUpdates();
+  };
+  $('#cdAuto').onchange=()=>{
+    try {localStorage.setItem(autoKey,$('#cdAuto').checked?'on':'off');}
+    catch {report.textContent='当前环境无法保存自动检查偏好。';}
+  };
+  $('#cdOther').onclick=()=>{mountDialog.close();openPluginImportDlg('registries');};
+  async function checkUpdates(auto=false) {
+    if(checking||readingFolder||runOnly)return;
+    checking=true;candidate=null;renderUpdates();
+    report.textContent='正在核对版本和签名…';
+    const repo=selectedRepo();
+    try {
+      if(repo===officialRepo&&!officialPath){
+        const res=await fetch('https://api.github.com/repositories/1502731292',{
+          signal:AbortSignal.timeout(15000),credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'
+        });
+        if(!res.ok)throw Error('GitHub 来源查询失败（'+res.status+'）');
+        const info=await res.json();
+        if(info.id!==1502731292||!info.full_name.endsWith('/CanvasDesk-Blocks'))throw Error('仓库身份不符');
+        officialPath=info.full_name;
+      }
+      const [file,sig]=await Promise.all(['registry.json','runtime.sig'].map(n=>fetchAsset(repo,n)));
+      const text=await file.text();
+      await verifyManifest(text,(await sig.text()).trim());
+      const manifest=JSON.parse(text);
+      validateOnline(manifest);
+      if(repo!==selectedRepo())return;
+      const version=mounted.get(libraryId)?.catalog?.registryVersion;
+      const newer=!version || compareVersions(manifest.registryVersion,version)>0;
+      candidate=manifest;
+      report.textContent=newer ? '已验证签名 · '+manifest.name+' · '+manifest.description :
+        '当前版本已是最新或高于此来源。';
+      if(newer&&auto)toast('进阶库 '+manifest.registryVersion+' 可更新，请打开附属组件管理。');
+    } catch(e) {
+      report.textContent='未能检查更新，保留现有版本。'+e.message;
+    } finally { checking=false;renderUpdates(); }
+  }
+  $('#cdCheck').onclick=()=>checkUpdates();
+  async function fromPin(pin) {
+    const files=new Map(Object.entries(pin.files).map(([name,value])=>[name,new Blob([value])]));
+    const source=await readFolder(files,'');
+    validateOnline(source.catalog);
+    source.online=pin;
+    return source;
+  }
+  async function downloadLibrary(repo,manifest) {
+    const names=['registry.json','runtime.sig',...Object.keys(manifest.runtime.hashes),'core-registry.json'];
+    const files={};
+    async function load(name) { files[name]=await (await fetchAsset(repo,name)).text(); }
+    await Promise.all(names.map(load));
+    if(JSON.stringify(JSON.parse(files['registry.json']))!==JSON.stringify(manifest))throw Error('版本已变更，请重新检查。');
+    await verifyManifest(files['registry.json'],files['runtime.sig'].trim());
+    if(await folderDigest(new TextEncoder().encode(files['core-registry.json']))!==manifest.runtime.catalogs[0].sha256)
+      throw Error('服务目录校验失败，请稍后再试。');
+    await Promise.all(JSON.parse(files['core-registry.json']).items.filter(i=>i.file).map(i=>load(i.file)));
+    return fromPin({repo,files});
+  }
+  function switchLibrary(rollback) {
+    const repo=selectedRepo(), previous=pinState.previous, selected=candidate;
+    if(!rollback&&!selected || rollback&&!previous)return;
+    const target=rollback?libraryVersion(previous):selected.registryVersion;
+    const old=mounted.get(libraryId);
+    if((old&&!old.online&&old.handle!=='local') || old?.snapshot.has('private-registry.json')){
+      report.textContent='当前库来自本地目录，请先取消挂载，以免替换本地内容。';return;
+    }
+    if(!confirm((rollback?'回退至 ':'安装 ')+target+'？将切换整套进阶库，已启用的后端不会自动更改。挂载后默认检查更新，可随时关闭。'))return;
+    changeMount(async(next,pending)=>{
+      const src=rollback?await fromPin(previous):await downloadLibrary(repo,selected);
+      next.set(src.id,src);
+      pending.set(src.id,onlineFolder(src));
+      return '已锁定 '+target+'。如需更改后端，请单独确认启用。';
+    },libraryId);
+  }
+  function onlineFolder(src) {
+    return {title:src.title,root:src.online.repo===officialRepo?'官方 · CanvasDesk-Blocks':src.online.repo,detail:src.detail,status:'已验证签名 · '+src.catalog.registryVersion};
+  }
+  $('#cdInstall').onclick=()=>switchLibrary(false);
+  $('#cdUndo').onclick=()=>{
+    if(pinState.previous)return switchLibrary(true);
+    if(confirm('切回本机内置的进阶库并取消在线订阅？已启用的后端将保留。'))chooseSources(localLibrary);
+  };
+
 
   function packReady(entry) {
     return backendState.connected && installedPlugins.some(pl => pl.enabled && pl.id === entry.pack.id &&
@@ -8962,7 +9150,7 @@ ${safeCss}
   }
 
   function showMountList() {
-    $('#mountLocal').hidden = !hostContext || [...mounted.values()].some(s => s.handle === 'local');
+    renderUpdates();
     $('#mountLocal').disabled = readingFolder;
     showAdvanced();
     const list = $('#mountList');
@@ -9042,6 +9230,28 @@ ${safeCss}
       if (!mountDialog.open) return;
       const added = [...next.values()].filter(source => mounted.get(source.id) !== source);
       const removed = [...mounted.keys()].filter(id => !next.has(id));
+      const online = next.get(libraryId)?.online || null;
+      const switching = online !== (pinState.current || null);
+      if(switching){
+        // Validate registration and ID collisions before persisting a project-wide switch.
+        prepareRuntime(next);
+        const ids=[...next.values()].flatMap(s=>s.packs.map(p=>p.pack.id));
+        if(new Set(ids).size!==ids.length)throw Error('积木编号冲突，请先取消重复的来源。');
+        const state={current:online,previous:online ? pinState.current || null : null};
+        if(project){
+          const result=await studioRequest(location.pathname+'/library',{current:online,revision:pinState.revision,confirm:true});
+          state.revision=result.revision;
+        } else {
+          await mountStorage(store=>{
+            if(online)store.put({id:libraryId,pinState:state,revision:crypto.randomUUID()},libraryId);
+            else store.delete(libraryId);
+          });
+        }
+        pinState=state;
+        folders.delete(libraryId);
+        resetChannel();
+        report.textContent=online?'已锁定本项目版本。发现更新时仅提示，不自动替换。':'已取消在线挂载。';
+      }
       refreshMountedSources(next);
       for (const source of added) for (const old of source.aliases || []) {
         folders.delete(old);
@@ -9054,7 +9264,8 @@ ${safeCss}
           await mountStorage(store => {
             if (reset) store.clear();
             else for (const id of removed) store.delete(id);
-            for (const { id, root, snapshot, handle } of added) {
+            for (const { id, root, snapshot, handle, online } of added) {
+              if(online) { if(project)store.delete(id); continue; }
               store.put({ id, root, snapshot, handle, revision:crypto.randomUUID() }, id);
             }
           });
@@ -9114,6 +9325,8 @@ ${safeCss}
   function chooseSources(read) {
     changeMount(async (next, pending) => {
       const { found, single, files } = await read();
+      if (pinState.current && read!==localLibrary && found.some(s=>s.id===libraryId))
+        throw Error('请先取消在线挂载，再改用本地目录。');
       for (const source of found) {
         const { id, title, root, detail, handle } = source;
         if (!single && (next.has(id) || failedMounts.has(id))) {
@@ -13004,10 +13217,16 @@ ${safeCss}
         const choice=data.get('starter');
         if(trial && (dirty||unsavedTrial) && choice!=='current'&&!confirm('新项目使用所选起点，当前体验草稿不会带入。继续？'))return;
         const result=await studioRequest('/projects',{name,engine:data.get('engine'),port:Number(data.get('port'))||null,demo:data.has('demo'),...starterPages(choice)});
+        if(choice==='current' && pinState.current){
+          try {
+            await studioRequest(new URL(result.url).pathname+'edit/library',{current:pinState.current,confirm:true});
+          } catch(e) { alert('项目已创建，在线积木需重新挂载。'+e.message); }
+        }
         if (choice === 'current' && new URL(result.url).origin === location.origin && mounted.size) {
           try {
             await mountStorage(store => {
-              for (const {id,root,snapshot,handle} of mounted.values()) {
+              for (const {id,root,snapshot,handle,online} of mounted.values()) {
+                if(online)continue;
                 store.put({id,root,snapshot,handle,revision:crypto.randomUUID()},id);
               }
             },new URL(result.url).pathname.split('/')[2]);

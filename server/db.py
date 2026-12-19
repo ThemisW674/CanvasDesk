@@ -1469,11 +1469,20 @@ class CanvasStore:
                 self._close_if_needed(conn)
 
     # ===== Versioned Capability Plugins (cd_plugins) =====
+    _frozen_plugins = None
+
+    def with_frozen_plugins(self, rows):
+        view = copy.copy(self)
+        view._frozen_plugins = rows
+        return view
+
     def list_plugins(self) -> list[dict[str, Any]]:
         with self._lock:
             conn = self._connect()
             try:
-                rows = self._fetchall(conn, "SELECT * FROM cd_plugins ORDER BY updated_at DESC")
+                rows = self._frozen_plugins
+                if rows is None:
+                    rows = self._fetchall(conn, "SELECT * FROM cd_plugins ORDER BY updated_at DESC")
                 return [
                     {
                         "id": r["id"], "name": r["name"], "desc": r["description"], "tier": r["tier"],
@@ -1487,6 +1496,8 @@ class CanvasStore:
                 self._close_if_needed(conn)
 
     def get_plugin(self, plugin_id: str) -> dict[str, Any] | None:
+        if self._frozen_plugins is not None:
+            return next((p for p in self.list_plugins() if p["id"] == plugin_id), None)
         with self._lock:
             conn = self._connect()
             try:

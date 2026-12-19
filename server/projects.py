@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from server import ledger, access, flows, assistant, connectors, source_docs, policy
 from server.agent import AgentBridge
-from server.registry import library_files, is_private_pack
+from server.registry import library_files, is_private_pack, verify_library, enable_pinned_pack
 from server.app import _json_response
 from server.db import CanvasStore, ROOT_DIR, utc_now_iso
 
@@ -113,6 +113,8 @@ class ProjectCenter(Host):
             """)
             for table in ("projects", "releases"):
                 columns = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                if "block_library" not in columns:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN block_library TEXT")
                 if "application" not in columns:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN application TEXT NOT NULL DEFAULT '{{}}'")
                 if table == "releases" and "connectors" not in columns:
@@ -233,6 +235,13 @@ class ProjectCenter(Host):
             db.execute("INSERT INTO releases (project,version,mode,storage,pages,created,application,connectors) VALUES (?,?,?,?,?,?,?,?)",
                        (pid, version, mode, key, json.dumps(pages, ensure_ascii=False), utc_now_iso(), row["application"],
                         json.dumps(definitions, ensure_ascii=False)))
+            # Published versions never follow a change in the project's mounted library.
+            library = json.loads(row["block_library"] or "{}").get("current")
+            if library:
+                with ledger.transaction(source) as conn:
+                    plugins = source._fetchall(conn, "SELECT * FROM cd_plugins ORDER BY updated_at DESC")
+                db.execute("UPDATE releases SET block_library=? WHERE project=? AND version=?",
+                           (json.dumps({"current": library, "plugins":plugins}, ensure_ascii=False), pid, version))
             source_docs.snapshot(db, pid, version, definitions)
             db.commit()
         return {"id": pid, "version": version}
@@ -299,6 +308,30 @@ class ProjectCenter(Host):
                 export_store = self.store(row["engine"], release["storage"])
                 docs = source_docs.export(db, pid+"/"+view) if cfg.get("documents") is True else None
                 return 200, "application/zip", package(dict(row), dict(release), export_store, cfg, docs)
+            library = (release or row)["block_library"]
+            if suffix == "/library":
+                state = json.loads(library or "{}")
+                if method == "GET":
+                    if view != "edit":
+                        return _json_response(200, {"current": state.get("current")})
+                    return _json_response(200, state)
+                if method != "POST" or view != "edit" or "admin" not in who["permissions"]:
+                    return _json_response(403, {"error":"仅搭建页管理员可更改进阶库。"})
+                data = json.loads(body)
+                if data.get("confirm") is not True or data.get("revision") != state.get("revision"):
+                    return _json_response(409, {"error":"挂载状态已变更，请刷新后重新确认。"})
+                current = data.get("current")
+                if current is not None:
+                    if (not isinstance(current, dict) or set(current) != {"repo","files"}
+                            or not isinstance(current["repo"], str)
+                            or not re.fullmatch(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}", current["repo"])):
+                        raise ProjectError("无效的公开来源")
+                    verify_library(current["files"])
+                state = dict(current=current, previous=state.get("current") if current else None,
+                             revision=secrets.token_hex(12))
+                db.execute("UPDATE projects SET block_library=? WHERE id=?", (json.dumps(state,ensure_ascii=False),pid))
+                db.commit()
+                return _json_response(200, {"revision":state["revision"]})
             if suffix == "/application":
                 if method == "GET":
                     return _json_response(200, app)
@@ -318,11 +351,22 @@ class ProjectCenter(Host):
                 db.commit()
                 return _json_response(200, updated)
             store = self.store(row["engine"], release["storage"] if release else pid)
+            if library and view == "edit" and method == "POST" and suffix == "/api/v1/library/enable":
+                current = json.loads(library).get("current")
+                if current:
+                    if "admin" not in who["permissions"]:
+                        return _json_response(403, {"error":"仅管理员可启用后端。"})
+                    cfg = json.loads(body)
+                    result = enable_pinned_pack(store,current["files"],cfg.get("id"),cfg.get("sha256"),who["login"])
+                    return _json_response(200 if result.get("ok") else 400,result)
         location = (self.catalog, pid+"/"+view if release else pid)
         if release and release["connectors"] is not None:
             store = store.pinned_connectors(json.loads(release["connectors"]), location)
+        if release and library:
+            store = store.with_frozen_plugins(json.loads(library)["plugins"])
         if not suffix and method == "GET":
             return workspace(dict(viewer=who["login"],permissions=who["permissions"],team=who["team"],id=pid, name=app.get("name", row["name"]), view=view,
+                                  blockLibrary=bool(library and json.loads(library).get("current")),
                                   application=app, home=self.home, dedicated=bool(dedicated),
                                   engine=row["engine"], port=row["port"],
                                   mode=release["mode"] if release else "dev"))

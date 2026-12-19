@@ -30,7 +30,15 @@ def package(project, release, store, options, documents=None):
         for name in ("Dockerfile", ".dockerignore", "build.sh", "README.md"):
             z.write(ROOT_DIR / "scripts/runtime" / name, name)
         ext = ROOT_DIR / "extensions"
-        if (ext / "registry.json").is_file():
+        pinned = json.loads(release.get("block_library") or "{}").get("current")
+        if pinned:
+            from .registry import verify_library
+            if internal:
+                raise ProjectError("公开进阶库与内部组件不能混合打包。")
+            verify_library(pinned["files"])
+            for name, value in pinned["files"].items():
+                z.writestr("extensions/"+name, value)
+        elif (ext / "registry.json").is_file():
             runtime = json.loads((ext/"registry.json").read_text())["runtime"]
             names = ["registry.json", "runtime.sig", *runtime["hashes"]]
             for catalog in runtime["catalogs"]:
@@ -55,6 +63,8 @@ def package(project, release, store, options, documents=None):
                 if table == "cd_assets":
                     rows = [row for row in rows if row["category"] not in EDITOR_ASSETS]
                 if table == "cd_plugins":
+                    if pinned:
+                        rows = json.loads(release["block_library"])["plugins"]
                     if not internal and any(r.get("source_id") not in ("src_core_official",) for r in rows):
                         raise ProjectError("版本中包含内部或自定义组件，请勾选内部组件或先清理后再发布。")
                 config[table] = rows

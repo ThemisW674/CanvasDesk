@@ -6,3 +6,6 @@
 fastapi>=0.115,<1
 uvicorn[standard]>=0.30,<1
 psycopg[binary]>=3.2,<4
+
+# Signature verification for project library snapshots
+cryptography==46.0.5

@@ -243,11 +243,6 @@
       {
         "file": "core-registry.json",
         "sha256": "91cfd626eb8d9aca99eba4f16e1a8e24dffa5f39ab71e25870f16ce49e68868b"
-      },
-      {
-        "file": "private-registry.json",
-        "optional": true,
-        "sha256": "8d7f8dafb7c27aa161e03e380758f15c46603b957b44d19272123f0c83cd893c"
       }
     ]
   },

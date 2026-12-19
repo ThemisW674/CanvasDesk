@@ -2,7 +2,7 @@
 
 用一句话向 AI 描述布局，再把表格、图表、筛选器和操作按钮组合成可以实际录入、查询和发布的业务工作台。
 
-**[下载桌面试用版](https://github.com/ThemisW674/CanvasDesk/releases/tag/v0.8.0)** · [用三笔合同试搭台账](#用三笔合同试搭台账) · [从源码运行](#从源码运行) · [积木能力清单](docs/block-capabilities.json)
+**[下载桌面试用版](https://github.com/ThemisW674/CanvasDesk/releases/tag/v0.8.1)** · [用三笔合同试搭台账](#用三笔合同试搭台账) · [从源码运行](#从源码运行) · [积木能力清单](docs/block-capabilities.json)
 
 ![CanvasDesk 的两个示例，ETF 行情看板与合同回款台账](docs/canvasdesk-demo.gif)
 
@@ -19,12 +19,18 @@
 
 | 平台 | 下载 | 如何打开 |
 | --- | --- | --- |
-| Windows x64 | [CanvasDesk 0.8.0 · Windows](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.8.0/CanvasDesk-0.8.0-windows-x64.zip) | 双击 `CanvasDesk.exe`，保留旁边的 `engine` 目录。系统需要 WebView2 运行时。 |
-| Mac · Apple 芯片 | [CanvasDesk 0.8.0 · macOS](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.8.0/CanvasDesk-0.8.0-macos-arm64.zip) | 将 `CanvasDesk.app` 拖入「应用程序」后打开。此包不适用于 Intel Mac。 |
+| Windows x64 | [CanvasDesk 0.8.1 · Windows](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.8.1/CanvasDesk-0.8.1-windows-x64.zip) | 双击 `CanvasDesk.exe`，保留旁边的 `engine` 目录。系统需要 WebView2 运行时。 |
+| Mac · Apple 芯片 | [CanvasDesk 0.8.1 · macOS](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.8.1/CanvasDesk-0.8.1-macos-arm64.zip) | 将 `CanvasDesk.app` 拖入「应用程序」后打开。此包不适用于 Intel Mac。 |
 
-试用包没有商业发行签名。Mac 版采用本地签名，未经 Apple 公证。系统可能提示无法验证开发者。请先核对下载来源和 [SHA-256 校验值](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.8.0/SHA256SUMS.txt)，遵循设备的安全策略。
+试用包没有商业发行签名。Mac 版采用本地签名，未经 Apple 公证。系统可能提示无法验证开发者。请先核对下载来源和 [SHA-256 校验值](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.8.1/SHA256SUMS.txt)，遵循设备的安全策略。
 
 第一次打开可以先试搭。需要保留成果时，点「保存为项目」，选择 SQLite。以后从项目中心继续编辑。关闭主窗口后后台仍可运行，可在系统托盘或 Mac 菜单栏选择「打开项目数据目录」或「退出并停止后台」。升级前先退出并备份数据目录。
+
+## 安装和更新高级积木
+
+在项目编辑器打开「资源 → 附属组件管理」，选择官方 [CanvasDesk-Blocks](https://github.com/ThemisW674/CanvasDesk-Blocks)，点「检查更新」，核对版本后选择「安装并挂载」或「更新整库」。首次使用需要联网。启用启动检查只会提醒，安装仍需确认。后台能力按需单独启用。
+
+图表、视图和流程按同一份签名整库更新。项目保留当前及上一份在线版本，可回退。首次安装后可切回内置版。已发布项目和导出包保留发布时的在线版本。离线时可使用已安装版本，也可选择本地文件夹。镜像须保留官方签名，第三方组件请走独立的组件源入口。
 
 ## 用三笔合同试搭台账
 
@@ -58,6 +64,7 @@
 **运行项目中心**　在仓库根目录使用 Python 3.10 或更新版本执行以下命令。
 
 ```sh
+python3 -m pip install -r server/requirements.txt
 python3 -B server/run.py --projects
 ```
 
