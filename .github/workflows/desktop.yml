@@ -14,6 +14,9 @@ jobs:
         os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    env:
+      PYTHONUTF8: "1"
+      CANVASDESK_BLOCKS_REPO: ThemisW674/CanvasDesk-Blocks
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,34 +30,53 @@ jobs:
       - name: Check packaged engine and archive
         shell: python
         run: |
-          import pathlib, platform, subprocess, tempfile, urllib.request, zipfile
+          import hashlib, json, pathlib, platform, subprocess, sys, tempfile, urllib.request, zipfile
+          sys.path.insert(0, str(pathlib.Path.cwd()))
+          from desktop.guide import write_guide
+          version = json.loads(pathlib.Path("desktop/tauri.conf.json").read_text("utf-8"))["version"]
           dist = pathlib.Path("dist")
           win = platform.system() == "Windows"
           assert platform.machine().lower() == ("amd64" if win else "arm64")
           archive, = dist.glob("*.zip")
           with zipfile.ZipFile(archive) as z:
               assert not z.testzip()
-              assert not any(n.lower().endswith((".db",".sqlite",".env",".log",".pem",".key")) or "/private-" in n or "CanvasDesk Data/" in n for n in z.namelist())
+              forbidden = {"canvasdesk data", "backups", "storage.json", "toolbar-preferences.json",
+                           "trial-drafts.json", "ai-edit-rules.json", "design-hub.json", "community-outbox.json"}
+              for name in z.namelist():
+                  parts = pathlib.PurePosixPath(name.lower()).parts
+                  assert forbidden.isdisjoint(parts) and not any(part.startswith(("private-", ".env")) for part in parts), name
+                  assert not name.lower().endswith((".db", ".sqlite", ".sqlite3", ".log", ".pem", ".key", ".p12")), name
               assert any(n.endswith("/CanvasDesk.exe" if win else "/MacOS/CanvasDesk") for n in z.namelist())
               prefix, = [n.removesuffix("server/host.py") for n in z.namelist() if n.endswith("/server/host.py")]
+              assert z.read(prefix + "desktop-version.txt").decode() == version
+              assert z.read(prefix + "desktop-blocks.txt").decode() == "ThemisW674/CanvasDesk-Blocks"
+              with tempfile.TemporaryDirectory() as tmp:
+                  guide = pathlib.Path(tmp) / "learn.html"
+                  write_guide(pathlib.Path.cwd(), guide, version)
+                  assert z.read(prefix + "docs/learn.html") == guide.read_bytes()
+              tracked = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
               for name in z.namelist():
                   if name.startswith(prefix) and not name.endswith("/"):
                       rel = name[len(prefix):]
-                      if rel.startswith(("extensions/", "server/", "scripts/runtime/", "templates/", "prototypes/", "docs/")):
-                          assert z.read(name) == pathlib.Path(rel).read_bytes(), rel
-              import hashlib, json
+                      if rel != "docs/learn.html" and rel.startswith(("extensions/", "server/", "scripts/runtime/", "templates/", "prototypes/", "docs/")):
+                          assert rel in tracked and z.read(name) == pathlib.Path(rel).read_bytes(), rel
               registry = json.loads(z.read(prefix + "extensions/registry.json"))["runtime"]
               for name, expected in registry["hashes"].items():
                   assert hashlib.sha256(z.read(prefix + "extensions/" + name)).hexdigest() == expected, name
           host, = dist.rglob("canvasdesk-host.exe" if win else "canvasdesk-host")
-          import sys
           subprocess.run([sys.executable, "scripts/check_library.py", "extensions", str(host.resolve())], check=True)
           with tempfile.TemporaryDirectory() as tmp:
+              pathlib.Path(tmp, "port.txt").write_text("0")
               p = subprocess.Popen([str(host.resolve()), "--desktop", tmp], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
               try:
                   port = int(p.stdout.readline())
                   with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as r:
                       assert r.status == 200 and b"CanvasDesk" in r.read()
+                  with urllib.request.urlopen(f"http://127.0.0.1:{port}/design-hub", timeout=10) as r:
+                      gallery = json.load(r)
+                      assert gallery["submissions"] is False and gallery["builtin"]["templates"]
+                  with urllib.request.urlopen(f"http://127.0.0.1:{port}/projects", timeout=10) as r:
+                      assert not json.load(r)["projects"]
               finally:
                   p.stdin.close()
                   assert p.wait(timeout=25) == 0
