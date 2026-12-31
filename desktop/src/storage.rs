@@ -8,6 +8,7 @@ pub struct Storage {
     pub base: PathBuf,
     pub home: Url,
     pub pending: Mutex<Option<Value>>,
+    pub updating: Mutex<bool>,
 }
 
 impl Storage {
@@ -56,14 +57,62 @@ impl Storage {
     }
 }
 
-#[tauri::command]
-pub fn manage_storage(window: WebviewWindow, action: String, id: Option<String>, project: Option<String>) -> Result<Value, String> {
-    let storage = window.state::<Storage>();
+fn check_editor(window: &WebviewWindow, storage: &Storage) -> Result<(), String> {
     let url = window.url().map_err(|_| "无法确认编辑器来源。")?;
     if url.origin() != storage.home.origin() || !(url.path()=="/" ||
         matches!(url.path().split('/').collect::<Vec<_>>().as_slice(), ["","p",_,"edit"])) {
         return Err("请从桌面搭建器的系统设置操作。".into());
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn client_update(window: WebviewWindow, version: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = window.state::<Storage>();
+        check_editor(&window, &storage)?;
+        let mut busy = storage.updating.try_lock().map_err(|_| "正在检查更新。")?;
+        if *busy || storage.pending.lock().unwrap().is_some() {
+            return Err("已有重启任务。".into());
+        }
+        let info = storage.run(json!({"action":"client-check"}))?;
+        let Some(requested) = version else { return Ok(info); };
+        if info["available"] != true || info["note"] != "" || info["latest"] != requested {
+            return Err("版本已变动或当前程序不支持自动更新，请重新检查。".into());
+        }
+        if window.webview_windows().len() != 1 {
+            return Err("请先保存并关闭其他项目窗口，再从主窗口更新。".into());
+        }
+        let message = format!("CanvasDesk {} → {}（{:.1} MB）\n从 GitHub 下载正式版，校验后退出并重启。程序旁将保留本次更新前的版本，项目数据仍在原目录。请确认已保存工作。",
+            info["current"].as_str().unwrap_or_default(), requested,
+            info["size"].as_u64().unwrap_or_default() as f64 / 1_000_000.0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(confirm(&message, "下载并重启"));
+        }).map_err(|_| "无法显示系统确认。")?;
+        if !rx.recv().unwrap_or(false) {
+            return Ok(Value::Null);
+        }
+        check_editor(&window, &storage)?;
+        let ticket = storage.run(json!({"action":"client-download","sha256":info["sha256"],"latest":requested}))?;
+        let mut pending = storage.pending.lock().unwrap();
+        if pending.is_some() || window.webview_windows().len() != 1 {
+            return Err("有其他窗口或重启任务，请关闭后重新检查。".into());
+        }
+        *pending = Some(json!({"action":"client-finish","ticket":ticket,"parent":std::process::id()}));
+        *busy = true;
+        drop(pending);
+        drop(busy);
+        window.app_handle().exit(0);
+        Ok(json!({"restarting":true}))
+    }).await.map_err(|_| "无法检查更新，请稍后重试。")?
+}
+
+#[tauri::command]
+pub fn manage_storage(window: WebviewWindow, action: String, id: Option<String>, project: Option<String>) -> Result<Value, String> {
+    let storage = window.state::<Storage>();
+    check_editor(&window, &storage)?;
+    let _guard = storage.updating.try_lock().map_err(|_| "请等待更新检查结束。")?;
     let mut request = json!({"action":action});
     match action.as_str() {
         "list" => return storage.run(request),
@@ -115,6 +164,7 @@ pub fn manage_storage(window: WebviewWindow, action: String, id: Option<String>,
         }
         *pending = Some(json!({"action":"apply","approved":approved,"request":request}));
         drop(pending);
+        drop(_guard);
         window.app_handle().request_restart();
         return Ok(json!({"restarting":true}));
     }

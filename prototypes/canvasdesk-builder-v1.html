@@ -1805,6 +1805,13 @@ body.ws-simulate.mac-frame #appShell{top:46px;--screen-width:min(100vw - 32px,(1
 #sidebar #deskBrand{margin:6px 12px 0;color:var(--sidebar-ink);gap:9px}
 #deskRoot.sidebar-collapsed #deskBrand{justify-content:center;margin-inline:7px;padding:0}
 #deskRoot.sidebar-collapsed #deskBrand span,#topbar #deskBrand span{display:none}
+#workspacePanel:has(#cdUpdate){width:min(438px,calc(100vw - 28px))}
+#wsForm:has(#cdUpdate){height:auto;min-height:0}
+#wsForm:has(#cdUpdate) #wsBody{flex:none;min-height:0}
+#cdUpdate{padding:8px 0;line-height:1.6;font-size:14px}
+#cdUpdate strong{font-size:19px}
+#cdUpdate p{margin:4px 0 10px}
+#cdUpdate small{display:block;color:var(--muted);font-size:13px}
 #prefsPop .prefs-tools,#prefsLooks,.prefs-pair{display:grid;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}
 #prefsPop .prefs-tools{grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
 #prefsPop .prefs-tools button,#prefsLooks button{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;color:inherit;background:transparent;border:0;border-radius:9px;min-width:0;padding:8px 0;font:inherit;font-size:13px;cursor:pointer}
@@ -3627,6 +3634,7 @@ body:has(#workspacePanel[open] #inkTune) #designRail{visibility:hidden}
       <button type="button" class="icon-btn desk-tool" id="prefsBtn" aria-controls="prefsPop" aria-expanded="false" title="系统设置与快捷偏好" aria-label="系统设置与快捷偏好">⚙</button>
         <div class="prefs-pop" id="prefsPop" data-cd-surface="floating" hidden>
           <div class="prefs-pop-h"><span>偏好设置</span>
+            <button type="button" class="btn xs" id="clientUpdate" hidden>检查更新</button>
             <button type="button" class="btn xs" id="resetUserLayoutBtn" title="只还原本机浏览时调整的尺寸和分栏" hidden>还原本页尺寸</button></div>
           <div class="prefs-tools">
             <button type="button" id="openAppearDlgBtn">外观布局</button>
@@ -18893,6 +18901,8 @@ ${safeCss}
     rules.disabled=!localEditor;
     rules.title=localEditor?'AI 编辑规则':'请在本机搭建器中编辑 AI 规则';
     rules.onclick=editRules;
+    $('#clientUpdate').hidden=!localData;
+    $('#clientUpdate').onclick=checkClient;
     storage.disabled=!localData;
     storage.title=localData?'项目数据目录与备份':'请在桌面客户端的共享端口管理数据';
     storage.onclick=()=>{togglePrefs(false);dataManager();};
@@ -21238,6 +21248,48 @@ ${safeCss}
     }catch{showLibraryEntry(null);}
     setupPreferences();
     $('#systemSettings').onclick=()=>{togglePrefs(false);systemSettings();};
+  }
+  async function checkClient(){
+    togglePrefs(false);
+    panel('检查更新','CanvasDesk 桌面客户端',
+      '<div id="cdUpdate" aria-live="polite"><strong>正在检查 GitHub 正式版…</strong><p></p><small></small></div>');
+    const body=$('#cdUpdate'),headline=body.querySelector('strong'),detail=body.querySelector('p'),note=body.querySelector('small');
+    const invoke=version=>window.__TAURI_INTERNALS__.invoke('client_update',{version});
+    const button=document.createElement('button');
+    button.className='btn primary';button.type='button';button.hidden=true;
+    $('#wsFootTools').append(button);
+    try{
+      const info=await invoke(null);
+      if(!body.isConnected||!desk.open)return;
+      headline.textContent=info.available?'发现新版本 '+info.latest:info.latest===info.current?'已是最新版本':'当前版本高于公开版';
+      detail.textContent='当前 '+info.current+'  ·  '+(info.platform==='windows-x64'?'Windows x64':'Mac · Apple 芯片');
+      note.textContent=info.note||(info.available?'确认后自动下载并验证签名。项目数据保留在原目录，程序旁保留上一版。':
+        info.rollback?'可回退至 '+info.rollback+'，上一版保存在程序旁的 CanvasDesk Rollback 文件夹。':'只在你点击检查时访问 GitHub。');
+      if(!info.available||info.note)return;
+      button.hidden=false;button.textContent='更新至 '+info.latest+' · '+(info.size/1e6).toFixed(1)+' MB';
+      button.onclick=async()=>{
+        button.disabled=true;
+        $('#wsError').textContent='';
+        const stop=e=>e.preventDefault();
+        desk.addEventListener('cancel',stop);
+        $('#wsClose').disabled=$('#wsCancel').disabled=true;
+        const title=headline.textContent;
+        try{
+          if(!await flushCanvas())throw Error('画布未保存，暂不更新。');
+          headline.textContent='等待确认，随后下载并校验…';
+          const result=await invoke(info.latest);
+          headline.textContent=result?.restarting?'校验通过，正在重启…':title;
+          if(result?.restarting)return;
+        }catch(e){headline.textContent=title;$('#wsError').textContent=e.message||String(e);}
+        desk.removeEventListener('cancel',stop);
+        $('#wsClose').disabled=$('#wsCancel').disabled=button.disabled=false;
+      };
+    }catch(e){
+      if(!body.isConnected)return;
+      headline.textContent='未能检查更新';
+      detail.textContent=e.message||String(e);
+      button.textContent='重试';button.hidden=false;button.onclick=checkClient;
+    }
   }
   async function dataManager(){
     panel('数据管理','更改目录或恢复前，请保存所有窗口的改动。',

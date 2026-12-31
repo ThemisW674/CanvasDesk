@@ -9,6 +9,7 @@ import threading
 
 from desktop.storage import StorageError, open_store
 from desktop.data_manager import manage
+from desktop import client_update
 from server import agent, projects, tasks
 
 
@@ -52,11 +53,15 @@ if __name__=="__main__":
         # Offline build check. Fail the build if the frozen HTTPS client cannot initialize.
         import ssl
         ssl.create_default_context()
+    elif sys.argv[1:]==["--install-client"]:
+        client_update.install(json.load(sys.stdin.buffer))
     elif sys.argv[1:]==["--compute"]:
         tasks.compute()
     elif len(sys.argv)==3 and sys.argv[1]=="--storage":
         try:
-            result = manage(Path(sys.argv[2]),json.load(sys.stdin.buffer))
+            request = json.load(sys.stdin.buffer)
+            handler = client_update.dispatch if request.get("action") in ("client-check","client-download","client-finish") else manage
+            result = handler(Path(sys.argv[2]), request)
         except StorageError as exc:
             result = {"error":str(exc)}
         except (OSError,sqlite3.Error,ValueError,TypeError,KeyError):

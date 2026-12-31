@@ -1,4 +1,4 @@
 [[permission]]
 identifier = "allow-data-manager"
 description = "Manage local storage from the desktop editor using native confirmation."
-commands.allow = ["manage_storage"]
+commands.allow = ["manage_storage", "client_update"]

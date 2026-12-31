@@ -57,6 +57,8 @@ def assets(target):
         from guide import write_guide
     write_guide(ROOT, target/"docs/learn.html", CONFIG["version"])
     (target/"desktop-version.txt").write_text(CONFIG["version"], encoding="utf-8")
+    public = os.environ.get("CANVASDESK_PUBLIC_RELEASE") == "1" and not PREVIEW and not os.environ.get("CANVASDESK_DESKTOP_LIBRARY")
+    (target/"desktop-channel.txt").write_text("public" if public else "custom", encoding="ascii")
     copy_library(target)
     # Resolve the optional public CDN path before distribution. No secrets or repository URLs.
     repo = os.environ.get("CANVASDESK_BLOCKS_REPO", "ThemisW674/CanvasDesk-Blocks")

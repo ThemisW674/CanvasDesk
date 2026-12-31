@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "canvasdesk"
-version = "0.9.44"
+version = "0.9.45"
 dependencies = [
  "cc",
  "serde_json",

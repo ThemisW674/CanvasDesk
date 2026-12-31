@@ -410,7 +410,7 @@ def signed_manifest(files):
         runtime = manifest["runtime"]
         minimum = tuple(map(int, manifest.get("minHostVersion", "0.0.0").split(".")))
         if (manifest["registryId"] != "canvasdesk_advanced" or runtime["apiVersion"] != 1
-                or len(minimum) != 3 or minimum > (0, 9, 44)):
+                or len(minimum) != 3 or minimum > (0, 9, 45)):
             raise ValueError("请升级 CanvasDesk 后再安装此版本")
         catalog, = runtime["catalogs"]
         if catalog.get("optional") or catalog["file"] != "core-registry.json":

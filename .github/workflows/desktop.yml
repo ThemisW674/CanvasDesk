@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 35
     env:
       PYTHONUTF8: "1"
+      CANVASDESK_PUBLIC_RELEASE: "1"
       CANVASDESK_BLOCKS_REPO: ThemisW674/CanvasDesk-Blocks
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +27,7 @@ jobs:
           python-version: '3.12'
       - run: rustup default stable
       - run: python -m pip install -r desktop/requirements.txt
+      - run: python scripts/check_client_update.py
       - run: python desktop/build.py
       - name: Check packaged engine and archive
         shell: python
@@ -48,6 +50,7 @@ jobs:
                   assert not name.lower().endswith((".db", ".sqlite", ".sqlite3", ".log", ".pem", ".key", ".p12")), name
               assert any(n.endswith("/CanvasDesk.exe" if win else "/MacOS/CanvasDesk") for n in z.namelist())
               prefix, = [n.removesuffix("server/host.py") for n in z.namelist() if n.endswith("/server/host.py")]
+              assert z.read(prefix + "desktop-channel.txt") == b"public"
               assert z.read(prefix + "desktop-version.txt").decode() == version
               assert z.read(prefix + "desktop-blocks.txt").decode() == "ThemisW674/CanvasDesk-Blocks"
               with tempfile.TemporaryDirectory() as tmp:

@@ -111,7 +111,7 @@ fn start(app: &AppHandle) -> Result<(Backend, Url, Storage), Box<dyn std::error:
     }
     let port: u16 = line.trim().parse()?;
     let home = Url::parse(&format!("http://127.0.0.1:{port}/"))?;
-    let storage = Storage { engine, base:root, home:home.clone(), pending:Mutex::new(None) };
+    let storage = Storage { engine, base:root, home:home.clone(), pending:Mutex::new(None), updating:Mutex::new(false) };
     Ok((Backend(Mutex::new(child)), home, storage))
 }
 
@@ -193,7 +193,7 @@ fn storage_error(message: &str) -> ! {
 
 fn main() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![storage::manage_storage])
+        .invoke_handler(tauri::generate_handler![storage::manage_storage, storage::client_update])
         .plugin(tauri_plugin_single_instance::init(|app, _, _| reveal(app)))
         .setup(|app| {
             let (backend, url, storage) =
@@ -264,6 +264,11 @@ fn main() {
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => reveal(app),
+        RunEvent::ExitRequested { api, .. } => {
+            if app.state::<Storage>().updating.try_lock().is_err() {
+                api.prevent_exit();
+            }
+        }
         RunEvent::Exit => {
             app.state::<Backend>().stop();
             app.state::<Storage>().finish();
