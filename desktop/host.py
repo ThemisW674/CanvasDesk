@@ -49,10 +49,14 @@ def serve(root, ready):
 
 
 if __name__=="__main__":
+    # Frozen Python may still point at the build machine's OpenSSL installation.
+    if sys.platform == "darwin" and getattr(sys, "frozen", False) and Path("/etc/ssl/cert.pem").is_file():
+        os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
     if sys.argv[1:]==["--check-model-client"]:
         # Offline build check. Fail the build if the frozen HTTPS client cannot initialize.
         import ssl
-        ssl.create_default_context()
+        if not ssl.create_default_context().cert_store_stats()["x509_ca"]:
+            sys.exit("No HTTPS root certificates found")
     elif sys.argv[1:]==["--install-client"]:
         client_update.install(json.load(sys.stdin.buffer))
     elif sys.argv[1:]==["--compute"]:

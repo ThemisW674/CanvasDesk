@@ -67,6 +67,10 @@ jobs:
               for name, expected in registry["hashes"].items():
                   assert hashlib.sha256(z.read(prefix + "extensions/" + name)).hexdigest() == expected, name
           host, = dist.rglob("canvasdesk-host.exe" if win else "canvasdesk-host")
+          # Check the distributed host without CI-specific TLS overrides.
+          import os
+          clean = {k:v for k,v in os.environ.items() if k not in ("SSL_CERT_FILE", "SSL_CERT_DIR")}
+          subprocess.run([str(host.resolve()), "--check-model-client"], env=clean, check=True)
           subprocess.run([sys.executable, "scripts/check_library.py", "extensions", str(host.resolve())], check=True)
           with tempfile.TemporaryDirectory() as tmp:
               pathlib.Path(tmp, "port.txt").write_text("0")
