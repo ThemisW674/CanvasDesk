@@ -2,14 +2,14 @@
 
 CanvasDesk 是一款 AI 辅助的低代码桌面搭建工具。你可以拖放积木做页面，连接真实数据，再把多页工作台、看板或网站独立发布。
 
-## 下载 0.9.44
+## 下载 0.9.45
 
 | 平台 | 公开试用包 | 解压后如何打开 |
 | --- | --- | --- |
-| Windows x64 | [下载 Windows ZIP](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.44/CanvasDesk-0.9.44-windows-x64.zip) · 22.7 MiB | 完整解压到可写目录，双击 `CanvasDesk.exe`。保留同级 `engine` 文件夹，需要 WebView2 运行时。 |
-| macOS 12 及以上 · Apple 芯片 | [下载 Mac ZIP](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.44/CanvasDesk-0.9.44-macos-arm64.zip) · 20.8 MiB | 将 `CanvasDesk.app` 拖入「应用程序」后打开。此包不支持 Intel Mac。 |
+| Windows x64 | [下载 Windows ZIP](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.45/CanvasDesk-0.9.45-windows-x64.zip) · 22.8 MiB | 完整解压到可写目录，双击 `CanvasDesk.exe`。保留同级 `engine` 文件夹，需要 WebView2 运行时。 |
+| macOS 12 及以上 · Apple 芯片 | [下载 Mac ZIP](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.45/CanvasDesk-0.9.45-macos-arm64.zip) · 20.8 MiB | 将 `CanvasDesk.app` 拖入「应用程序」后打开。此包不支持 Intel Mac。 |
 
-[版本说明](https://github.com/ThemisW674/CanvasDesk/releases/tag/v0.9.44) · [SHA-256 校验值](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.44/SHA256SUMS.txt) · [旧版升级](#升级与备份) · [动手搭建](#用三笔合同试搭台账) · [从源码运行](#从源码运行)
+[版本说明](https://github.com/ThemisW674/CanvasDesk/releases/tag/v0.9.45) · [SHA-256 校验值](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.45/SHA256SUMS.txt) · [校验清单签名](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.45/SHA256SUMS.txt.sig) · [旧版升级](#升级与备份) · [动手搭建](#用三笔合同试搭台账) · [从源码运行](#从源码运行)
 
 桌面版自带本地服务和 SQLite，无需安装 Python 或数据库服务，也无需配置 AI 即可手动搭建。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。请核对来源和校验值，遵循设备的安全策略。
 
@@ -97,6 +97,19 @@ CanvasDesk 是一款 AI 辅助的低代码桌面搭建工具。你可以拖放�
 
 ## 升级与备份
 
+### 在客户端检查更新
+
+**0.9.44 及更早版本需要手动升级一次。** 从 0.9.45 起，公开版可在桌面搭建器右上角选择「偏好设置 → 检查更新」。此操作只读取 GitHub 的正式版信息，不会上传项目、设置或积木。
+
+1. 查看当前版本、新版本和适用平台。没有可用更新时可直接关闭。程序更新与高级积木库更新互相独立。
+2. 保存工作并关闭其他项目窗口，点击带版本号和包大小的更新按钮。在系统窗口确认「下载并重启」。取消时不会下载程序。
+3. 客户端检查发布签名、大小、SHA-256 和安装内容，通过后自动替换程序并重启。原项目目录继续使用，已发布的业务程序不随搭建器更新。
+4. 上一版程序保存在安装位置旁的 `CanvasDesk Rollback` 文件夹。需要回退时，先退出并停止后台，另存当前程序，再将上一版 `CanvasDesk.app` 或 `CanvasDesk.exe` 和配套 `engine` 放回原位置。不要移动项目数据。回退程序不等于恢复某个历史数据快照。
+
+自动更新需要能访问官方 GitHub 和写入程序目录。遇到下载、权限或验证错误，请保留原程序和回退目录，稍后重试或按下方步骤手动升级。定制版、试用版和默认自建版本仅查询公开版本，请继续使用同一渠道的安装包。
+
+### 手动安装与升级
+
 1. 在旧版菜单栏或系统托盘选择「打开项目数据目录」，记下实际路径。等待保存完成，选择「退出并停止后台」，然后备份完整数据目录。关闭主窗口后后台仍可运行。
 2. 解压到新位置。Mac 仅替换应用，Windows 请使用新版完整文件夹，保留原版备份。若旧版使用程序旁的 `CanvasDesk Data`，首次启动前把该目录的完整副本放在新版程序旁。已绑定固定目录时优先使用固定目录，勿合并不同存档的数据库文件。
 3. 重新打开后核对项目名、页数和记录。遇到空列表或兼容性提示时，先检查路径和原备份，保留旧目录。切勿让两个版本同时打开同一个项目目录。
@@ -147,7 +160,10 @@ Windows 需要 MSVC C++ 构建工具、Windows SDK、Rust MSVC 工具链及 Pyth
 
 ## 验证
 
+更新器测试依赖 `desktop/requirements.txt` 中的 cryptography，测试使用临时数据和临时密钥。
+
 ```sh
+python3 -B scripts/check_client_update.py
 python3 -B scripts/check_projects.py
 python3 -B scripts/check_studio.py
 python3 -B scripts/check_design_hub.py
