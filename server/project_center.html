@@ -1,19 +1,108 @@
 <!-- Embedded by the project center. The standalone file has no project API. -->
 <template id="createProject">
-  <div class="ws-form-grid">
-    <label>项目名称<input name="project" maxlength="60" placeholder="例如，客户管理" required autofocus></label>
-    <label>项目起点<select name="starter"></select></label>
-    <label>项目数据库<select name="engine"><option value="sqlite">SQLite · 独立文件</option><option value="postgresql">PostgreSQL · 独立 Schema</option></select></label>
-    <label>独立端口（可选）<input name="port" type="number" min="1024" max="65535"></label>
-  </div>
-  <p id="pg"></p>
-  <label class="ws-inline"><input type="checkbox" name="demo">填入系统示例数据</label>
-  <p id="startHint"></p>
+  <fieldset id="startTypes" aria-describedby="startHint"><legend>选择页面布局</legend></fieldset>
+  <p id="startHint" aria-live="polite"></p>
+  <label>项目名称<input name="project" maxlength="60" placeholder="例如，设计工作室" required></label>
+  <fieldset id="buildMode"><legend>接下来怎么搭建？</legend>
+    <label><input type="radio" name="builder" value="ai"><span class="ai-mark" aria-hidden="true">AI</span><span><b>AI 辅助开发</b><small>描述想法，预演后再决定是否采用。</small></span></label>
+    <label><input type="radio" name="builder" value="manual" checked><span class="manual-mark" aria-hidden="true"></span><span><b>手动搭建</b><small>拖放积木，也能随时打开 AI。</small></span></label>
+  </fieldset>
+  <details id="startOptions"><summary>更多设置</summary>
+    <div class="ws-form-grid">
+      <label>项目数据库<select name="engine"><option value="sqlite">SQLite · 独立文件</option><option value="postgresql">PostgreSQL · 独立 Schema</option></select></label>
+      <label>独立端口（可选）<input name="port" type="number" min="1024" max="65535"></label>
+    </div>
+    <p id="pg"></p>
+    <label class="ws-inline"><input type="checkbox" name="demo">填入工作台示例数据</label>
+    <label class="ws-inline"><input type="checkbox" name="adminset">创建后选择管理后台模板</label>
+  </details>
 </template>
 <template id="releaseProject">
-  <label class="ws-option"><input type="radio" name="mode" value="clean" checked><span>干净发布<small>保留应用设置、页面与结构。新库不填入示例或业务记录。</small></span></label>
+  <label class="ws-option"><input type="radio" name="mode" value="template" checked><span>纯净模板<small>保留页面、流程与绑定的映射表列。移除外部展示网址、接入器地址、认证、原字段、附件、参数值及业务记录。下载后在接口文档中重新映射并导入。</small></span></label>
+  <label class="ws-option"><input type="radio" name="mode" value="clean"><span>配置版本（原干净发布）<small>保留应用设置和全部接入器配置，不带业务记录。</small></span></label>
   <label class="ws-option"><input type="radio" name="mode" value="copy"><span>带现有数据发布<small>复制当前接入器版本的导入数据、台账、指标、扩展记录与流程历史，后续分别写入。</small></span></label>
-  <label class="ws-option"><input type="radio" name="mode" value="link"><span>继续使用原库<small>两边共用业务数据。一端新增、修改或删除，另一端同步生效。</small></span></label>
-  <p>发布已保存页面、应用配置和项目全部接入器的当前版本，包括代码及接口地址。接入器凭据需在运行环境单独设置。独立库不复制其他远程数据源、服务凭据和审计日志。请检查手填内容、自定义设置和代码。浏览器挂载目录需单独关联。</p>
+  <label class="ws-option"><input type="radio" name="mode" value="link"><span>继续使用原库<small>仅共用业务记录，增删改双向生效。流程、代码、参数和计划按版本隔离。</small></span></label>
+  <p>纯净模板以外的版本包含全部接入器代码和地址。各版本均保留页面与流程中的手写代码、静态文本，分发前请人工检查。接入器凭据需在运行环境单独设置。独立库不复制其他远程数据源、服务凭据和审计日志。请检查手填内容、自定义设置和代码。使用外部展示时随版本保留已签名通用库。请核对视频及表单地址，其他本地目录需单独关联。</p>
+  <section id="wsPreflight" class="ws-option" role="status" aria-live="polite"></section>
   <label class="ws-inline"><input type="checkbox" name="agree" required>已确认数据范围及写入影响</label>
+</template>
+
+<!-- New sites use ordinary editable HTML blocks. Only the chosen pages enter a project. -->
+<template id="siteStyle">
+  <style>
+    .block-head-lite{display:none}
+    .tpl-render-box{padding:clamp(16px,3 * var(--site-vw,1vw),44px);border:0;background:transparent;font-size:16px;line-height:1.8;overflow-wrap:anywhere}
+    .tpl-render-box h1{font-size:clamp(30px,4 * var(--site-vw,1vw),54px);line-height:1.2;letter-spacing:-.035em;margin:0 0 .55em}
+    .tpl-render-box h2{margin:0 0 .35em;font-size:23px;line-height:1.45}
+    .tpl-render-box p{white-space:pre-line;max-width:60ch;margin:0 0 1em}
+    .tpl-render-box a{color:var(--accent);text-underline-offset:.24em;font-weight:600}
+    .tpl-render-box hr{border:none;border-top:1px solid var(--line);margin:1.5em 0}
+    .tpl-render-box time{font-size:14px;color:var(--muted)}
+    .tpl-render-box .cover{padding:clamp(24px,5 * var(--site-vw,1vw),82px);background:repeating-radial-gradient(ellipse 42% 120% at 106% 108%,#75deca55 0 1px,transparent 2px 15px),#083f3e;color:#fff;border-radius:12px}
+    .tpl-render-box .cover a{color:#c5f8e7}
+  </style>
+</template>
+<template id="site-blog" data-header="城市散步 · 生活随笔" data-footer="沿街笔记　·　文字与图像版权归作者所有" data-title="沿街笔记">
+  <section data-page="workspace_home" data-name="文章">
+    <article data-title="文章目录">
+      <h1>{{setting_title}}</h1>
+      <p>走路，画图，记下日常经过的街道。</p>
+      <hr>
+      <time>六月十五日</time>
+      <h2><a href="#page=market">清晨六点的菜场</a></h2>
+      <p>天还没亮透，第一道光先落在了铺着碎冰的鱼摊上。</p>
+      <hr>
+      <time>五月二十日</time>
+      <h2><a href="#page=river">沿河走，相隔两座桥</a></h2>
+      <p>从石桥到木桥，只有八百米。今天我决定走慢一点。</p>
+    </article>
+  </section>
+  <section data-page="market" data-name="清晨的菜场">
+    <article data-title="文章正文">
+      <h1>清晨六点的菜场</h1>
+      <p>天还没亮透，第一道光先落在了铺着碎冰的鱼摊上。卖菜的阿姨在一旁捆小葱，每一把都留了一截细白的根。</p>
+      <p>我拎着一袋豌豆走到街口，豆浆铺刚刚支起两张桌子。坐下来时，才发现整条街都醒了。</p>
+      <hr><a href="#page=workspace_home">返回文章目录</a>
+    </article>
+  </section>
+  <section data-page="river" data-name="沿河散步">
+    <article data-title="文章正文">
+      <h1>沿河走，相隔两座桥</h1>
+      <p>从石桥到木桥，只有八百米。今天我决定走慢一点。河边新砌了三层台阶，最下面那一级还留着昨晚的水痕。</p>
+      <p>木桥旁的小店换了招牌。店主搬出两把旧藤椅，依旧朝着水面。</p>
+      <hr><a href="#page=workspace_home">返回文章目录</a>
+    </article>
+  </section>
+  <section data-page="about" data-name="关于">
+    <article data-title="关于作者"><h1>关于{{setting_title}}</h1><p>我用一支铅笔和一本小册子记录城市。每个月选一条街，把沿途见闻写在这里。</p><a href="#page=workspace_home">阅读最新文章</a></article>
+  </section>
+</template>
+<template id="site-business" data-header="工业设计工作室" data-footer="产品设计　/　原型制作　/　量产支持" data-title="从第一张草图到产品落地">
+  <section data-page="workspace_home" data-name="首页">
+    <article data-title="品牌介绍">
+      <div class="cover"><h1>{{setting_title}}</h1><p>我们为家居和出行品牌设计产品，陪团队一起打样、测试和量产。</p><a href="#page=cases">查看设计案例　→</a></div>
+    </article>
+    <article data-title="服务入口" data-span="6"><h2>产品设计</h2><p>从使用场景出发，设计外形、结构与材料。</p><a href="#page=services">了解服务</a></article>
+    <article data-title="咨询入口" data-span="6"><h2>一起做个样品</h2><p>带上图纸或一个初步想法，聊聊项目的第一步。</p><a href="#page=contact">联系团队</a></article>
+  </section>
+  <section data-page="services" data-name="产品与服务">
+    <article data-title="服务介绍"><h1>产品与服务</h1><h2>研究与定位</h2><p>走访用户，观察真实场景，整理成一份产品设计任务书。</p><hr><h2>设计与打样</h2><p>用草图、模型和样品比较几种方向，再和工厂一起确定量产方案。</p><a href="#page=contact">咨询项目排期</a></article>
+  </section>
+  <section data-page="cases" data-name="案例">
+    <article data-title="案例介绍"><h1>可折叠的阳台小桌</h1><p>一张给小户型设计的边桌，展开能放下两人份早餐，收起后可以挂在墙上。</p><hr><h2>从纸板开始</h2><p>我们用等大的纸板模型反复测试开合高度，最后把挂钩藏进桌腿，省去了一道安装步骤。</p><a href="#page=services">了解设计过程</a></article>
+  </section>
+  <section data-page="contact" data-name="联系我们">
+    <article data-title="联系方式"><h1>聊聊你的项目</h1><p>请在邮件中写明产品用途、希望完成的时间和目前的进度。</p><h2>{{setting_contact}}</h2><hr><a href="#page=workspace_home">返回首页</a></article>
+  </section>
+</template>
+<template id="site-portal" data-header="便民服务 · 在线办理" data-footer="服务时间　工作日 09:00–17:00" data-title="社区服务中心">
+  <section data-page="workspace_home" data-name="首页">
+    <article data-title="服务导航"><h1>{{setting_title}}</h1><p>查找开放时间、场地和社区活动。</p><hr><h2><a href="#page=guide">办事指南</a></h2><p>了解共享空间的使用方式。</p><h2><a href="#page=news">最新公告</a></h2><p>查看近期活动和开放时间调整。</p></article>
+  </section>
+  <section data-page="guide" data-name="办事指南">
+    <article data-title="办事指南"><h1>使用共享空间</h1><p>一楼阅读区可直接入座。使用小组讨论室，请先到前台登记人数和使用时间。</p><a href="#page=news">查看近期活动</a></article>
+  </section>
+  <section data-page="news" data-name="最新公告">
+    <article data-title="最新公告"><h1>周末读书会</h1><p>本周六下午两点，欢迎带上一本最近读过的书到阅读区，和邻居们交换阅读心得。</p><a href="#page=workspace_home">返回首页</a></article>
+  </section>
 </template>

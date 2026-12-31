@@ -392,8 +392,8 @@ def enable_local_pack(store, item_id, digest):
     raise ValueError("服务端未提供同版组件，不能从浏览器安装代码。")
 
 
-def verify_library(files):
-    """Accept only a complete signed public release. Never accept helper modules or private catalogs."""
+def signed_manifest(files):
+    """Authenticate the public index before resolving any of its asset names."""
     import base64
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -410,23 +410,41 @@ def verify_library(files):
         runtime = manifest["runtime"]
         minimum = tuple(map(int, manifest.get("minHostVersion", "0.0.0").split(".")))
         if (manifest["registryId"] != "canvasdesk_advanced" or runtime["apiVersion"] != 1
-                or len(minimum) != 3 or minimum > (0, 8, 1)):
+                or len(minimum) != 3 or minimum > (0, 9, 44)):
             raise ValueError("请升级 CanvasDesk 后再安装此版本")
-        hashes = dict(runtime["hashes"])
         catalog, = runtime["catalogs"]
         if catalog.get("optional") or catalog["file"] != "core-registry.json":
             raise ValueError("仅支持公开目录")
+        return manifest
+    except (InvalidSignature, KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValueError("进阶库签名、宿主版本或文件校验失败，请核对来源及客户端版本。") from exc
+
+
+def public_asset_name(name):
+    return bool(re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(?:js|css|html|json)", name)
+                and not name.lower().startswith("private"))
+
+
+def verify_library(files):
+    """Accept only a complete signed public release. Never accept helper modules or private catalogs."""
+    runtime = signed_manifest(files)["runtime"]
+    try:
+        hashes = dict(runtime["hashes"])
+        catalog, = runtime["catalogs"]
         hashes[catalog["file"]] = catalog["sha256"]
+        if sha256_bytes(files[catalog["file"]].encode()) != catalog["sha256"]:
+            raise ValueError("服务目录摘要不匹配")
         for item in json.loads(files[catalog["file"]])["items"]:
             if item.get("file"):
+                if item["file"] in hashes:
+                    raise ValueError("组件文件重复")
                 hashes[item["file"]] = item["sha256"]
         if set(files) != set(hashes) | {"registry.json", "runtime.sig"}:
             raise ValueError("文件集合不匹配")
         for name, digest in hashes.items():
-            if (not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.(?:js|css|html|json)", name)
-                    or name.lower().startswith("private") or sha256_bytes(files[name].encode()) != digest):
+            if not public_asset_name(name) or sha256_bytes(files[name].encode()) != digest:
                 raise ValueError("组件摘要不匹配")
-    except (InvalidSignature, KeyError, TypeError, AttributeError, ValueError) as exc:
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError("进阶库签名、宿主版本或文件校验失败，请核对来源及客户端版本。") from exc
 
 

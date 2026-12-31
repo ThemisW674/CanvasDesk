@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>CanvasDesk · 操作指南</title>
+<link rel="icon" href="data:image/png;base64,@@ICON@@">
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header class="mast">
+  <a class="brand" href="#create"><img alt="" src="data:image/png;base64,@@ICON@@">CanvasDesk</a>
+  <span class="book">操作指南</span>
+  <div class="spacer"></div>
+  <button id="overview" class="flat" title="从头连续播放八段演示"><i data-icon="film"></i>完整演示<span>01:45</span></button>
+  <button id="practice" class="accent"><i data-icon="practice"></i>边看边练</button>
+</header>
+<div class="shell" id="home">
+  <aside id="rail" aria-label="教学目录"><nav id="catalog" aria-label="操作"></nav>
+    <div class="railfooter">
+      <button class="info" id="about"><i data-icon="help"></i>关于这份指南</button>
+      <span>CanvasDesk 0.9.6</span>
+    </div>
+  </aside>
+  <main>
+    <div class="heading">
+      <div class="headingText">
+        <div class="meta"><span id="sequence"></span><span class="divider"></span><span id="group"></span></div>
+        <h1 id="title"></h1>
+      </div>
+      <div class="turn">
+        <button class="square" id="previous" aria-label="上一节" title="上一节"><i data-icon="left"></i></button>
+        <button class="flat" id="next">下一节<i data-icon="right"></i></button>
+      </div>
+    </div>
+    <div id="playerSpace">
+      <section id="player" aria-label="操作演示">
+        <div class="picture" id="picture">
+          <video playsinline muted preload="auto" aria-label="固定视角的操作示意动画，带中文字幕"></video>
+          <button id="central" aria-label="播放演示"><i data-icon="play"></i></button>
+          <p id="fault" hidden>视频无法打开，请使用 Safari 或 Chrome 打开完整的离线文件。</p>
+        </div>
+        <div class="controls">
+          <button aria-label="播放" title="播放或暂停（空格）" id="play"></button>
+          <button aria-label="重新播放" title="重新播放本节" id="replay"><i data-icon="replay"></i></button>
+          <span class="clock"><b id="current">0:00</b><span> / </span><span id="end">0:10</span></span>
+          <input id="timeline" aria-label="本节播放进度" type="range" min="0" step=".01" max="10" value="0">
+          <select title="播放速度" aria-label="播放速度" id="speed"><option value=".5">0.5×</option><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option></select>
+          <button id="repeat" aria-pressed="false" title="单节循环" aria-label="单节循环"><i data-icon="repeat"></i><span>循环</span></button>
+          <button id="wide" title="放大演示" aria-label="放大演示"><i data-icon="full"></i></button>
+        </div>
+      </section>
+    </div>
+    <div class="lessonTop">
+      <h2>跟着做</h2>
+      <span>点击步骤定位画面</span>
+      <div class="spacer"></div>
+      <button class="link" id="examples" hidden><i data-icon="code"></i>查看示例代码</button>
+    </div>
+    <div class="steps" id="steps"></div>
+    <p id="context" class="hint"></p>
+  </main>
+</div>
+<section id="studio" aria-label="离线练习" hidden>
+  <div class="studioBar">
+    <button class="flat" id="back"><i data-icon="left"></i>返回指南</button>
+    <strong>练习画布</strong><span id="practiceNote">仅本页有效，刷新后重置。创建项目、后台试算和发布请使用客户端。</span>
+    <div class="spacer"></div>
+    <button id="suggest" class="link" hidden></button>
+    <button class="accent" id="floatOpen"><span>教学小窗</span><span>收起教学</span></button>
+  </div>
+  <iframe id="workspace" sandbox="allow-scripts allow-modals" title="CanvasDesk 练习画布"></iframe>
+</section>
+<aside id="card" aria-label="随看随练" hidden>
+  <div class="cardBar" id="handle"><i data-icon="grip"></i><select id="topic" aria-label="切换教程"></select>
+    <button id="fold" aria-label="折叠教学窗" title="折叠或展开"><i data-icon="minus"></i></button>
+    <button id="homeLink" title="使用指南" aria-label="打开完整指南"><i data-icon="book"></i></button>
+    <button id="hideCard" aria-label="收起教学窗" title="收起教学窗"><i data-icon="close"></i></button>
+  </div>
+  <div id="cardBody"><div id="miniSpace"></div><div id="miniSteps"></div><p id="miniHint"></p></div>
+</aside>
+<dialog id="modal" aria-labelledby="modalTitle">
+  <div class="dialogTop"><h2 id="modalTitle"></h2><button class="square" id="dismiss" aria-label="关闭"><i data-icon="close"></i></button></div>
+  <div id="helpCopy" hidden>
+    <p>CanvasDesk 是一款低代码应用搭建工具。你可以把积木拖到画布上，连接数据和操作，再用 AI 辅助编写代码。</p>
+    <p>这份指南以一张项目台账为例。每种操作只演示一次，点左边的目录可单独看，点「完整演示」连续看完八节。</p>
+    <h3>边看边练</h3>
+    <p>内嵌的是基础版画布，使用虚构数据。可拖放、调整、配置、连线和复用组合。拖住小窗标题栏可移位。切回指南会保留练习，刷新或关闭页面后清空。请勿输入真实数据或密钥。</p>
+    <h3>演示来源</h3>
+    <p>动画按 Mac 版 0.9.6 的菜单位置和操作顺序绘制。灰色条代替无关内容，蓝色表示当前操作对象。练习区使用可操作的基础画布。第七节用固定的示例代码演示 AI 返回步骤，后台计算与发布均在本机样例中验证。</p>
+    <p class="small">快捷键　空格播放或暂停，左右方向键快退或快进 2 秒，Esc 退出放大。</p>
+  </div>
+  <div id="codeCopy" hidden>
+    <p>用于通用项目台账的空白代码块。这里只读取第一个勾选项目的计划规模和已落地金额，金额单位为万元。请在本机项目中试用。</p>
+    <div class="tabs"><button id="python">Python 后端</button><button id="javascript">JS 前端</button><span class="spacer"></span><button id="copy">复制代码</button></div>
+    <pre tabindex="0" id="code"></pre>
+    <p class="small">先粘贴后端函数，校验并运行，再粘贴前端示例。也可以自行配置模型后生成前端代码。请核对代码与目标表字段，确认后再运行。</p>
+  </div>
+</dialog>
+<script id="videoData" type="text/plain">@@VIDEO@@</script>
+<script id="practiceData" type="text/plain">@@PRACTICE@@</script>
+<script id="demoData" type="application/json">@@DEMO@@</script>
+<script src="guide.js"></script>
+</body></html>

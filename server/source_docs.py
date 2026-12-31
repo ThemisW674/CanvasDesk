@@ -138,10 +138,10 @@ def install(path, release, bundle):
 def local_mapping(location, rec):
     path, scope = location
     with closing(sqlite3.connect(path)) as db:
-        row = db.execute("SELECT mapping,records,updated FROM source_documents WHERE scope=? AND aid=? AND basis=?",
+        row = db.execute("SELECT mapping,records,updated,revision FROM source_documents WHERE scope=? AND aid=? AND basis=?",
                          (scope, rec["id"], connectors.fingerprint(rec))).fetchone()
     if row:
-        return dict(rec, adapterCode=row[0], localRows=json.loads(row[1]), localUpdated=row[2])
+        return dict(rec, adapterCode=row[0], localRows=json.loads(row[1]), localUpdated=row[2], localRevision=row[3])
     return rec
 
 

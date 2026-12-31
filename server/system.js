@@ -7,7 +7,10 @@
     scopes:['数据范围','规则', {name:'模型',key:'模型标识',field:'投组字段'}],
     grants:['业务权限','权限', {name:'名称',key:'权限标识',jobs:'岗位',groups:'用户组',targets:'受限对象'}],
     params:['系统参数','参数', {name:'名称',key:'参数名',value:'当前值'}],
+    sources:['数据源管理','接入器',{name:'名称',kind:'接入方式',version:'版本',id:'接入器编号'}],
+    interfaces:['接口管理','接口',{name:'积木与动作',state:'启用状态',version:'版本',id:'接口编号'}],
     tasks:['任务管理','任务', {name:'流程',period:'运行周期',next:'下次运行'}],
+    runs:['流程执行记录','执行', {name:'流程',created:'发起时间',state:'状态',trigger:'触发方式',step:'异常步骤',duration:'耗时（秒）'}],
     audit:['操作日志','日志', {at:'时间',actor:'操作人',action:'操作',target:'对象',status:'结果'}]
   };
   const sysValues = {};
@@ -20,6 +23,10 @@
     return systemLists[kind][0];
   }
   function sysButtonLabel(kind,verb){
+    if(kind==='sources'&&verb==='edit')return '配置与文档';
+    if(kind==='interfaces'&&verb==='edit')return '查看与启停';
+    if(kind==='runs'&&verb==='edit')return '查看执行详情';
+    if(kind==='runs'&&verb==='open')return '流程与待办';
     return verb==='open'?sysText(kind):verb==='reload'?'刷新':(verb==='new'?'新增':'调整')+systemLists[kind][1];
   }
   function systemTemplate(kind){
@@ -44,12 +51,14 @@
     };
   }
   function setupSystem(){
+    const runWidths={name:210,created:198,state:120,trigger:112,step:112,duration:108};
     for(const [kind,[title,,fields]] of Object.entries(systemLists)){
       const id='sys_'+kind;
       DATA_SOURCES[id]={id,name:'系统 · '+title,rows:[],writable:false,defaultPinned:{},columns:
-        Object.entries(fields).map(([key,label],i)=>({key,label,width:['members','groups','rights','targets','jobs'].includes(key)?300:i===0?225:192,type:'text',agg:'none',align:'left'}))};
+        Object.entries(fields).map(([key,label],i)=>({key,label,width:kind==='runs'?runWidths[key]:
+          ['members','groups','rights','targets','jobs'].includes(key)?300:i===0?225:192,type:'text',agg:'none',align:'left'}))};
       if(!sysAllowed(kind))continue;
-      for(const verb of ['open','reload',...(['tasks','audit'].includes(kind)?[]:['new','edit'])]){
+      for(const verb of ['open','reload',...(['runs','sources','interfaces'].includes(kind)?['edit']:['tasks','audit'].includes(kind)?[]:['new','edit'])]){
         systemActions.set('system:'+kind+':'+verb,title+' · '+sysButtonLabel(kind,verb));
       }
       if(!runOnly){
@@ -62,6 +71,14 @@
 
   async function systemRows(kind,config){
     if(!Object.hasOwn(systemLists,kind)||!sysAllowed(kind))throw Error('无权读取此系统服务。');
+    if(kind==='sources'){
+      const {connectors}=await projectRequest('connectors');
+      return connectors.map(c=>({id:c.id,name:c.name,kind:c.adapterKind==='mapped'?'字段映射':'Python',version:c.version}));
+    }
+    if(kind==='interfaces'){
+      const {items}=await projectRequest('interfaces');
+      return items.map(a=>({...a,state:a.enabled?'已启用':'已停用'}));
+    }
     if(kind==='audit'){
       const {events}=await projectRequest('team/events');
       return events.map((r,i)=>({...r,id:String(i),status:String(r.status)}));
@@ -69,6 +86,12 @@
     if(kind==='tasks'){
       const {flows}=await projectRequest('flows');
       return flows.map(s=>({id:s.id,name:s.name,period:periodName(s.schedule),next:s.nextAt?new Date(s.nextAt*1000).toLocaleString():'—'}));
+    }
+    if(kind==='runs'){
+      const {runs}=await projectRequest('flows');
+      return runs.map(r=>({id:r.id,name:r.name,created:r.created,state:runLabels[r.state]||r.state,
+        trigger:r.trigger==='timer'?'定时':r.trigger==='event'?'事件':'手动',duration:r.duration??'—',
+        step:r.state==='failed'?(r.steps.findLast(s=>s.error)?.index||'—'):'—'}));
     }
     if(kind==='members'||kind==='jobs'){
       if(!project.team)return [];
@@ -91,8 +114,9 @@
     for(const id of ids)sysLoaded.add(id);
     try{
       await Promise.all(ids.map(async id=>{DATA_SOURCES[id].rows=await systemRows(id.slice(4));}));
-      if(activeSchema()===page)renderCanvas();
-    }catch(e){toast(e.message);}
+      // Opening the editor replaces the saved schema with a draft of the same page.
+      if(activeSchema()?.id===page.id)renderCanvas();
+    }catch(e){for(const id of ids)sysLoaded.delete(id);toast(e.message);}
   }
 
   async function systemCall(method,arg){
@@ -127,26 +151,39 @@
     await openSystem(kind,verb,key);
   }
 
-  function systemPanel(){
-    panel('系统管理','管理本应用的账号、授权与运行参数。页面布局与外观在搭建器中调整。','<div id="sysHome"></div>');
-    const home=$('#sysHome');
-    const sections=[
+  const systemSections=[
       ['团队成员',[['members','管理账号、部门和登录状态'],['groups','为多名成员分配相同的访问范围'],['jobs','设置写入、导出和复核等权限']]],
       ['权限与数据',[['grants','限定页面、按钮、模型及流程'],['portfolios','为用户组或成员分配投组'],['scopes','指定台账中用于匹配投组的字段']]],
-      ['应用运行',[['params','文本、数字及开关参数'],['tasks','待办、执行记录与定时计划'],['audit','登录、修改和被拒绝的操作']]]
+      ['数据与接口',[['sources','接入器版本、映射和接口文档'],['interfaces','控制已安装的后端动作']]],
+      ['应用运行',[['params','文本、数字及开关参数'],['tasks','待办与定时计划'],['runs','运行状态、耗时和异常步骤'],['audit','登录、修改和被拒绝的操作']]]
     ];
-    const icons={members:'input',groups:'layers',jobs:'check',grants:'filter',portfolios:'box',scopes:'database',params:'tune',tasks:'clock',audit:'note'};
-    for(const [title,items] of sections){
+  function systemPanel(section){
+    const teamOnly=trial&&section==='team';
+    panel(teamOnly?'团队与权限':'系统管理','管理本应用的账号、授权与运行参数。页面布局与外观在搭建器中调整。','<div id="sysHome"></div>');
+    const home=$('#sysHome');
+    const icons={sources:'database',interfaces:'plug',members:'input',groups:'layers',jobs:'check',grants:'filter',portfolios:'box',scopes:'database',params:'tune',tasks:'clock',runs:'layers',audit:'note'};
+    for(const [title,items] of teamOnly?systemSections.slice(0,2):systemSections){
       const node=document.createElement('section');node.className='sys-section';
       const h=document.createElement('h3');h.textContent=title;node.append(h);
       const cards=document.createElement('div');cards.className='sys-menu';
       for(const [kind,note] of items){
-        const b=act('',()=>openSystem(kind),'sys-item');
+        const b=act('',()=>{
+          if(!trial)return openSystem(kind);
+          if(kind==='tasks')return flowPanel();
+          if(kind==='sources'){desk.close();return openDataSourceDlg();}
+          panel(sysText(kind),note,'<p>此功能需要项目数据库。可先关闭窗口继续搭建。</p>');
+          $('#wsFootTools').append(act(teamOnly?'返回团队与权限':'返回系统管理',()=>systemPanel(section),'btn'),act('保存为项目…',()=>centerPanel('current'),'btn'));
+        },'sys-item');
         b.dataset.service=kind;
         b.innerHTML='<b>'+glyph(icons[kind])+sysText(kind)+'</b><small>'+note+'</small>';
         cards.append(b);
       }
       node.append(cards);home.append(node);
+    }
+    if(trial){
+      $('#wsDesc').textContent='可查看管理功能。账号、授权和运行参数需要绑定到实际项目。';
+      $('#wsFootTools').append(act('保存为项目…',()=>centerPanel('current'),'btn'));
+      return;
     }
     if(!project.team){
       const note=document.createElement('small');
@@ -154,12 +191,14 @@
       home.prepend(note);
       if(!runOnly)$('#wsFootTools').append(act('开启团队模式',()=>teamPanel('enable'),'btn primary'));
     }
-    if(!runOnly)$('#wsFootTools').append(act('从模板新建管理页',()=>{desk.close();openNewCanvasDlg('system');},'btn'));
+    if(!runOnly)$('#wsFootTools').append(act('搭建管理后台',adminTemplates,'btn primary'),act('从模板新建管理页',()=>{desk.close();openNewCanvasDlg('system');},'btn'));
   }
 
   async function openSystem(kind,verb='open',key=''){
     if(!sysAllowed(kind))throw Error('无权访问此功能。');
-    if(kind==='tasks')return flowPanel();
+    if(kind==='interfaces')return interfacePanel(key);
+    if(kind==='sources')return key?sourceDesigner(key,project.view!=='edit'):sourcePanel();
+    if(kind==='tasks'||kind==='runs')return flowPanel(key);
     if(kind==='audit')return teamPanel('audit');
     if(!project.team&&kind!=='params'){
       if(runOnly)throw Error('请先在搭建器开启团队模式。');
@@ -208,8 +247,9 @@
       const available=models.map(m=>[m.id,m.name]);
       if(editing&&!models.some(m=>m.id===key))available.push([key,item.name+'（模型不存在）']);
       html.push(`<div class="ws-form-grid"><label>数据模型<select name="key" ${editing?'disabled':''}>${options(available,key)}</select></label>
-        <label>投组代码字段<select name="field" required></select></label></div>
-        <small>仅按文本精确匹配。绑定前请核对存量记录，空值不会对普通用户开放。涉及此模型的共享流程仅管理员可运行。</small>`);
+        <label>范围字段<select name="field" required></select></label>
+        <label>匹配方式<select name="match">${options([['portfolio','获授权投组'],['login','本人账号'],['dept','所在部门'],['job','当前岗位']],item.match)}</select></label></div>
+        <small>按文本精确匹配，空值不会对普通用户开放。涉及此模型的共享流程仅管理员可运行。</small>`);
     }else{
       html.push('<div class="ws-form-grid">'+input('name',label+'名称',item.name,'required autofocus maxlength="64"')+
         input('key',keyTitle,key||(kind==='grants'?'biz.':''),'required maxlength="64" '+(editing?'readonly':''))+'</div>');
@@ -232,12 +272,22 @@
           for(const c of block.config.controls)if(c.kind==='button')targets.push(['button:'+p.id+':'+block.id+':'+c.id,p.name+' / '+c.label]);
         }
       }
-      for(const m of (await projectRequest('models')).models)for(const [id,t] of [['read','读取'],['write','写入'],['export','导出']])
+      models=(await projectRequest('models')).models;
+      for(const m of models)for(const [id,t] of [['read','读取'],['write','写入'],['export','导出']])
         targets.push([id+':'+m.id,t+' · '+m.name]);
+      for(const api of (await projectRequest('services')).items)targets.push(['api:'+api.slug,'接口 · '+api.name]);
       for(const a of SERVER_WRITE_ACTIONS)targets.push(['action:'+a.id,'写入动作 · '+a.label]);
       for(const f of (await projectRequest('flows')).flows)targets.push(['flow:'+f.id,'流程 · '+f.name]);
       html.push('<small>页面与按钮控制可用入口。要限制数据或执行操作，请同时选择模型、写入动作或流程。业务权限不会替代岗位授权。</small>');
-      checks('targets','受限对象',targets);
+      const perField=/^(?:field|editField|exportField):/;
+      checks('targets','受限对象',targets,(item.targets||[]).filter(t=>!perField.test(t)));
+      for(const m of models){
+        const pairs=m.fields.flatMap(f=>[['field','读取'],['editField','编辑'],['exportField','导出']].map(([key,label])=>
+          [key+':'+m.id+':'+f.key,label+' · '+f.label]));
+        html.push('<details><summary>字段限制 · '+esc(m.name)+'</summary>');
+        checks('targets','授权用户才可执行',pairs,(item.targets||[]).filter(t=>perField.test(t)&&t.split(':')[1]===m.id));
+        html.push('</details>');
+      }
     }
     async function commit(id,record,remove=false){
       if(!editing&&Object.hasOwn(cfg[kind],id))throw Error('标识已存在，请调整原记录。');
@@ -258,6 +308,7 @@
       if(kind==='scopes'){
         record.name=models.find(m=>m.id===id)?.name;
         record.field=fd.get('field');
+        record.match=fd.get('match');
       }
       if(kind==='params')record.value=fd.get('type')==='boolean'?fd.get('flag')==='true':fd.get('type')==='number'?Number(fd.get('value')):fd.get('value');
       await commit(id,record);
@@ -276,4 +327,106 @@
       type.onchange();
     }
     if(editing)$('#wsFootTools').append(act('移除',()=>commit(key,null,true),'btn danger'));
+  }
+
+  async function interfacePanel(selected=''){
+    const {items,editable}=await projectRequest('interfaces');
+    const refs=project.view==='edit'?(await backendRequest('inspect')).links:[];
+    panel('接口管理','控制本项目已安装积木的后端动作。停用会阻止页面和流程调用，不修改积木代码。',
+      '<div id="cdServices" class="cd-list"></div>');
+    const list=$('#cdServices');
+    for(const a of items.filter(a=>!selected||a.id===selected)){
+      const refsHere=refs.filter(r=>r.key===a.id);
+      const text=a.enabled?'停用':'启用';
+      const buttons=[];
+      if(refsHere.length)buttons.push(act('引用 · '+refsHere.length,()=>backendPanel('links',a.id)));
+      if(editable)buttons.push(act(text,async()=>{
+        const affected=refsHere.length?'涉及 '+refsHere.length+' 处流程引用。':'';
+        if(!confirm(affected+'确认'+text+'「'+a.name+'」？手写代码中的调用也会受到影响。'))return;
+        await projectRequest('interfaces',{action:a.id,enabled:!a.enabled,version:a.version,confirmed:true});
+        await syncSystemTables(activeSchema(),true);
+        await interfacePanel(selected);
+      },a.enabled?'btn':'btn primary'));
+      infoRow(list,a.name,(a.enabled?'已启用':'已停用')+' · v'+a.version+' · '+a.id,...buttons);
+    }
+    if(!list.childElementCount)list.textContent='没有可管理的接口。请先在项目中挂载并启用后端积木。';
+    if(selected)$('#wsFootTools').append(act('全部接口',()=>interfacePanel()));
+    if(!editable)$('#wsDesc').textContent='此处只读。请在搭建页或独立应用中设置。';
+  }
+
+  async function sourcePanel(){
+    const rows=await systemRows('sources');
+    panel('数据源管理','接入器按项目保存。运行时可维护文档并在发布版应用本地映射。','<div class="cd-list" id="cdAdapters"></div>');
+    const list=$('#cdAdapters');
+    if(canDo('admin'))$('#wsFootTools').append(act('运行总览',()=>dataCenter('overview')),act('数据源管理中心',()=>dataCenter('datasets')));
+    for(const r of rows){
+      const actions=[act('接口文档',()=>sourceDesigner(r.id,true))];
+      if(project.view==='edit'){
+        if(r.kind==='字段映射')actions.push(act('配置与导入',()=>sourceDesigner(r.id)),act('采集与快照',()=>datasetDetail('ds_conn_'+r.id)));
+        actions.push(act('引用关系',()=>backendPanel('links','ds_conn_'+r.id)));
+      }
+      infoRow(list,r.name,r.kind+' · v'+r.version,...actions);
+    }
+    if(!rows.length)list.textContent='尚无已配置的接入器。';
+    if(project.view==='edit')$('#wsFootTools').append(
+      act('全部数据源',()=>{desk.close();openDataSourceDlg()}),
+      act('新建数据源',()=>sourceDesigner(),'btn primary'));
+  }
+
+  // Keep the runtime and builder on the same local-only, data-free support format.
+  function diagnosticTools(menu,list,state,flows,sources,runs){
+    if(!canDo('admin'))return;
+    const tag=async (type,id)=>id?(await folderDigest(new TextEncoder().encode(JSON.stringify([project.id,type,id])))).slice(0,20):'';
+    const suggestions={
+      flow:'核对步骤配置及积木依赖',run:'在运行端查看失败步骤，重试前核对写入结果',
+      source:'核对凭据、规则与最近成功采集',scheduler:'检查调度进程及共享库归属',queue:'核对失败批次后再处理队列'
+    };
+    if(state.owner==='runtime'){
+      menu.append(act('导出诊断',async()=>{
+        const issues=[];
+        for(const a of state.alerts.slice(0,100)){
+          const event=state.queue.find(q=>a.kind==='queue'&&q.id===a.key);
+          const source=sources.find(s=>a.kind==='source'&&s.source===a.key);
+          const task=a.kind==='flow'?a.key:event?.flow_id||a.flow||(a.kind==='run'&&runs.find(r=>r.id===a.key)?.flowId);
+          issues.push({kind:a.kind,ref:source?await tag('source',source.source):await tag('task',task),
+            batch:await tag('batch',event?.batch||source?.status?.batch),seen:!!a.seen});
+        }
+        const data={format:'canvasdesk.diagnostics.1',project:await tag('project',project.id),version:state.version,
+          time:Date.now(),shared:state.shared,alive:state.alive,active:state.active,pending:state.pending,waiting:state.waiting,
+          count:state.alerts.length,issues};
+        downloadStructure(data,'CanvasDesk-v'+state.version+'-diagnostics.json');
+      }));
+      return;
+    }
+    if(project.view!=='edit'||state.owner!=='center')return;
+    const input=document.createElement('input');
+    input.type='file';input.accept='.json';input.hidden=true;
+    input.setAttribute('aria-label','独立应用诊断文件');
+    menu.append(act('导入诊断',()=>input.click()),input);
+    input.onchange=async()=>{
+      const file=input.files[0];input.value='';if(!file)return;
+      list.querySelector('.cd-diagnostic')?.remove();
+      const box=document.createElement('section');
+      box.className='cd-list cd-diagnostic';list.prepend(box);
+      try{
+        if(file.size>65536)throw Error();
+        const d=JSON.parse(await file.text());
+        const valid=v=>Number.isSafeInteger(v)&&v>=0;
+        const key=v=>typeof v==='string'&&/^(?:[0-9a-f]{20})?$/.test(v);
+        if(d.format!=='canvasdesk.diagnostics.1'||![d.version,d.time,d.active,d.pending,d.waiting,d.count].every(valid)||
+            !d.version||d.time>8640000000000000||typeof d.shared!=='boolean'||typeof d.alive!=='boolean'||
+            !Array.isArray(d.issues)||d.issues.length!==Math.min(d.count,100)||
+            !d.issues.every(i=>typeof i.kind==='string'&&Object.hasOwn(suggestions,i.kind)&&key(i.ref)&&key(i.batch)&&typeof i.seen==='boolean'))throw Error();
+        if(d.project!==await tag('project',project.id)){box.textContent='诊断文件不属于此项目。';return;}
+        const names=new Map();
+        for(const s of sources)names.set(await tag('source',s.source),s.name);
+        for(const f of flows)names.set(await tag('task',f.id),f.name);
+        infoRow(box,'独立应用 v'+d.version+' · '+new Date(d.time).toLocaleString(),
+          (d.shared?'共享库':'独立库')+' · 调度'+(d.alive?'运行中':'未启用')+' · 执行中 '+d.active+' · 排队 '+d.pending+' · 待复核 '+d.waiting+' · 告警 '+d.count,
+          act('移除报告',()=>box.remove()));
+        for(const item of d.issues)infoRow(box,names.get(item.ref)||(item.kind==='scheduler'?'自动调度':'未匹配到当前版本'),
+          (item.seen?'已知悉 · ':'')+suggestions[item.kind]+(item.batch?' · 批次摘要 '+item.batch.slice(0,8):''));
+        if(d.count>100)box.append('仅包含前 100 条告警。');
+      }catch{box.textContent='无法读取，请选择独立应用导出的诊断 JSON 文件。';}
+    };
   }

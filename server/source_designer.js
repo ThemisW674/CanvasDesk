@@ -6,7 +6,7 @@
     panel('接口文档','选择要查看或维护的接入器。','<div id="scPick" class="cd-list"></div>');
     for(const s of sources)$('#scPick').append(act(s.name+' · v'+s.version,()=>sourceDesigner(s.id,true),'btn'));
   }
-  async function sourceDesigner(adapterId='',documentsFirst=false) {
+  async function sourceDesigner(adapterId='',documentsFirst=false,binding=null) {
     if(!canDo('admin'))throw Error('请由项目管理员配置数据源。');
     const editor=project.view==='edit';
     const id=adapterId||'src_'+crypto.randomUUID().slice(0,12);
@@ -27,6 +27,8 @@
       {source:'date',key:'date',label:'报价日期',type:'text'}
     ]};
     const pythonSource=meta&&!meta.mapped;
+    const refs=editor&&adapterId&&!pythonSource?(await backendRequest('inspect')).links.filter(l=>l.key==='ds_conn_'+adapterId):[];
+    const impact=refs.length?'将更新 '+refs.length+' 处共享引用（'+[...new Set(refs.map(r=>r.name))].slice(0,5).join('、')+'）。':'';
     let prompt=meta?.note||'', provider=caps.cli||!caps.api?'cli':'api';
     let files=meta?.files||[], revision=meta?.revision||0, changed=false, candidates=[];
     const docs=()=>({files,note:prompt});
@@ -186,7 +188,7 @@
     function design(plan,demo=false,config=rec){
       let checked=null,previewRevision=0;
       const name=config?.name||(demo?'示例债券报价':'');
-      const label=pythonSource?'关闭预览':editor?'仅保存规则':meta?.released?'应用到本地':'关闭预览';
+      const label=pythonSource?'关闭预览':binding?'保存并绑定':editor?'仅保存规则':meta?.released?'应用到本地':'关闭预览';
       panel(pythonSource?'试验字段映射':rec?'管理数据源 · v'+rec.version:'核对字段映射',pythonSource?
         '可用粘贴的响应测试字段并下载映射。请在接口文档页保存附件，原有 Python 代码保持不变。':!editor?
         (meta.released?'本地修改仅在这份应用生效，可恢复发布配置。':'此处可维护文档和预览字段。保存开发版规则请从搭建页打开同一积木。'):rec?'接入器 '+id+' · 修改规则将生成新版本。旧版本的数据仍供原发布版读取。':'请核对列名和类型。仅保存规则会建立一张有列名的空表。',
@@ -222,7 +224,7 @@
             await send('apply',{plan:readPlan(),rawText:checked.rawText});
             desk.close();await refresh();toast('已应用本地映射和记录');return;
           }
-          if(!confirm('保存「'+name+'」的接入规则'+(changed?'及本机接口说明和附件':'')+(importRows?'，并用本次 '+checked.rows.length+' 条记录替换该版本的数据。':'。本次预览数据不会写入项目。')))return;
+          if(!confirm(impact+(binding?binding.note:'')+'保存「'+name+'」的接入规则'+(changed?'及本机接口说明和附件':'')+(importRows?'，并按当前校验及更新规则导入 '+checked.rows.length+' 条记录。':'。本次预览数据不会写入项目。')))return;
           const result=await studioRequest(apiUrl('/api/v1/connectors/'+id),{
             ...settings(),name,adapterKind:'mapped',adapterCode:JSON.stringify(readPlan()),expectedVersion:rec?.version||'',
             confirmed:true,importRows,...(importRows?{rawText:checked.rawText}:{})
@@ -237,11 +239,18 @@
           await refreshRegistryAndConnectors();
           const data=await refreshDataSourceFromBackend(ds);
           renderCanvas();
+          if(binding){
+            if($('#scFields')!==fields||!desk.open)return toast('接入器已保存，窗口已切换，未绑定');
+            try{await binding.bind(ds,data);}
+            catch(error){desk.close();throw Error('接入器已保存。'+error.message);}
+            if(docError)alert(docError);
+            return;
+          }
           if($('#scFields')===fields){
             desk.close();dsDlgTab='list';openDataSourceDlg();
           }
           if(docError)return alert(docError);
-          toast('已保存 '+name+' · v'+result.connector.version+(data?' · '+data.rows.length+' 行，可在表格中选择':'，请刷新项目'));
+          toast('已保存 '+name+' · v'+result.connector.version+(data?' · '+(data.total??data.rows.length)+' 行，可在表格中选择':'，请刷新项目'));
         });
       const fields=$('#scFields');
       const settings=()=>({id,endpointUrl:$('#scUrl').value.trim(),authHeader:$('#scHeader').value.trim()||'Authorization',
@@ -261,6 +270,7 @@
         {key:'type',title:'类型',options:[['text','文本'],['number','数值']],width:88}
       ],{bar:$('#scAdd'),ordered:true,remove:()=>true,change:reset,moved:reset});
       grid.actions.prepend(act('＋ 添加字段',()=>grid.add(blank())));
+      if(impact||binding)$('#scTop').textContent=impact+(binding?.note||'');
       $('#scTop').append(act(rec?'‹ 接口文档':'‹ 返回创建方式',start));
       if(pythonSource){
         $('#scTop').append(act('下载映射 JSON',()=>{
@@ -322,11 +332,14 @@
         }
       };
       $('#scImport').onchange=()=>{
-        $('#wsApply').textContent=$('#scImport').checked?'保存并导入 '+checked.rows.length+' 行':'仅保存规则';
+        $('#wsApply').textContent=binding?($('#scImport').checked?'保存、导入并绑定':'保存并绑定'):$('#scImport').checked?'保存并导入 '+checked.rows.length+' 行':'仅保存规则';
       };
       $('#scTest').prepend(act('预览数据',()=>preview(false),'btn'));
       if(!pythonSource&&(editor||meta.hasEndpoint))$(editor?'#scGet':'#scTest').append(act('从接口读取并预览',()=>preview(true),'btn'));
       if(demo)preview(false);
     }
-    if(rec&&meta.mapped&&!documentsFirst)design(meta.plan);else start();
+    if(binding?.copy){
+      const src=binding.copy;
+      design(JSON.parse(src.adapterCode),false,{name:src.name+' · 副本',endpointUrl:src.endpointUrl,authHeader:src.authHeader});
+    }else if(rec&&meta.mapped&&!documentsFirst)design(meta.plan);else start();
   }

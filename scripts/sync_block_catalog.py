@@ -35,6 +35,34 @@ def catalog_outputs():
             code = module.read_text(encoding="utf-8") if module else source
             if not re.search(r"\b(?:function|const) " + re.escape(symbol) + r"\b", code):
                 raise ValueError(f"Stale builder symbol: {symbol}")
+    presets = catalog["presets"]
+    homes = set(re.findall(r'data-family="([^"]+)"', source))
+    providers, directions, standalone = {}, {}, {}
+    for key, spec in presets.items():
+        if not re.fullmatch(r"[a-z][a-z0-9-]*",key) or type(spec.get("version")) is not int or spec["version"]<1:
+            raise ValueError(f"Invalid preset: {key}")
+        if spec.get("mobile") not in ("priority","pair","wrap","summary","tiles","stack"):
+            raise ValueError(f"Missing mobile strategy: {key}")
+        if spec["kind"]=="property" and spec["value"] not in catalog["properties"][spec["property"]]["choices"]:
+            raise ValueError(f"Invalid property preset: {key}")
+        family, provider = spec.get("family"), spec.get("requires")
+        if spec.get("sample") or (provider and family):
+            if not family or not provider or not spec.get("sample") or spec["kind"] not in ("view","native"):
+                raise ValueError(f"Incomplete mounted preset: {key}")
+            if providers.setdefault(provider,family) != family:
+                raise ValueError(f"Renderer assigned to two families: {provider}")
+            if family not in homes and standalone.setdefault(family,provider) != provider:
+                raise ValueError(f"Ambiguous standalone family: {family}")
+            directions[provider] = directions.get(provider,0) + 1
+        elif family and family not in homes:
+            raise ValueError(f"Unknown preset family: {family}")
+        for port,ref in spec.get("bind",{}).items():
+            source=presets[ref["preset"]]
+            if source["version"]!=ref["version"] or source["outputs"][ref["output"]]!=spec["inputs"][port]:
+                raise ValueError(f"Incompatible preset binding: {key}.{port}")
+    switchable = {provider for provider,count in directions.items() if count > 1}
+    if switchable != set(catalog["properties"]["familyPreset"]["types"]):
+        raise ValueError("Align familyPreset types with switchable mounted presets")
     for key, e in examples.items():
         if (e["status"] not in states or not set(e["blocks"]) <= blocks.keys()
                 or not set(e["abilities"]) <= abilities
@@ -51,7 +79,25 @@ def catalog_outputs():
         _, marker, after = rest.partition(end)
         if not marker:
             raise ValueError(f"Missing catalog markers in {path.name}")
-        return before + start + content.replace("<", r"\u003c") + end + after
+        output = before + start + content.replace("<", r"\u003c") + end + after
+        if path == builder:
+            presets=",\n    ".join(json.dumps(key)+":"+json.dumps(spec,ensure_ascii=False,separators=(",",":"))
+                                  for key,spec in catalog["presets"].items()).replace("<", r"\u003c")
+            output,count=re.subn(r"/\* presets:start \*/.*?/\* presets:end \*/",
+                lambda _: "/* presets:start */{\n    "+presets+"\n  }/* presets:end */",output,flags=re.S)
+            if count!=1:
+                raise ValueError("Missing preset registry")
+            props=json.dumps(catalog["properties"],ensure_ascii=False,indent=4).replace("<", r"\u003c")
+            output, count = re.subn(r"/\* properties:start \*/.*?/\* properties:end \*/",
+                lambda _: "/* properties:start */"+props+"/* properties:end */", output, flags=re.S)
+            if count != 1:
+                raise ValueError("Missing block property registry")
+            book=json.dumps(catalog["designGuides"],ensure_ascii=False,indent=4).replace("<", r"\u003c")
+            output,count=re.subn(r"/\* design:start \*/.*?/\* design:end \*/",
+                lambda _: "/* design:start */"+book+"/* design:end */",output,flags=re.S)
+            if count != 1:
+                raise ValueError("Missing design guides")
+        return output
 
     handbook = ROOT / "docs/block-capabilities.html"
     payload = json.dumps(catalog, ensure_ascii=False, separators=(",", ":"))

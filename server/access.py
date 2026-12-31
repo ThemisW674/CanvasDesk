@@ -206,10 +206,14 @@ def permitted(who,view,suffix,method,data):
         return True
     if view in ("edit","publish") or suffix=="/package":
         return False
+    if suffix and suffix.startswith("/api/v1/services/"):
+        return "export" in rights and "api:"+suffix.split("/")[-1] not in who.get("blocked",())
     if suffix and suffix.startswith("/api/v1/actions/") and "action:"+suffix.split("/")[-1].replace(
         "write:issuance.","write:projects.") in who.get("blocked",()):
         return False
     if method=="GET":
+        if suffix and re.fullmatch(r"/api/v1/flows/cards(?:/[a-f0-9]{20})?",suffix):
+            return bool({"flow","approve","audit"}.intersection(rights))
         if suffix in ("/api/v1/audit","/api/v1/capabilities/reviews","/api/v1/capabilities/workflow/history"):
             return "audit" in rights
         return suffix in ("",None,"/library","/application","/api/v1/health","/api/v1/datasources","/api/v1/pages",

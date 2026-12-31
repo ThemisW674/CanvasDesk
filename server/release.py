@@ -3,7 +3,7 @@ import io
 import json
 import zipfile
 
-from . import ledger
+from . import datasets, ledger
 from .db import ROOT_DIR, EDITOR_ASSETS
 from .host import ProjectError, check_server_blocks
 from .runtime import CONFIG_TABLES, DATA_TABLES
@@ -12,6 +12,8 @@ from .runtime import CONFIG_TABLES, DATA_TABLES
 def package(project, release, store, options, documents=None):
     if options.get("confirm") is not True:
         raise ProjectError("请确认版本、数据和内部组件范围。")
+    if release["mode"] == "template" and (documents or any(options.get(k) for k in ("internal", "data", "documents"))):
+        raise ProjectError("纯净模板不能打包数据、文档或内部组件。")
     if options.get("data") and release["mode"] == "link":
         raise ProjectError("共用原库的版本不导出原库记录。请发布数据副本后再导出。")
     check_server_blocks(json.loads(release["pages"]))
@@ -22,12 +24,15 @@ def package(project, release, store, options, documents=None):
                     application=json.loads(release["application"]), internal=internal)
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:
-        for filename in ("__init__.py", "policy.py", "access.py", "flows.py", "tasks.py", "login.html", "host.py", "runtime.py", "app.py", "plugins.py", "registry.py",
-                         "pack_services.py", "action_contracts.py", "document_flow.py", "capabilities.py", "ai_gateway.py", "ledger.py", "connectors.py", "model_client.py", "source_docs.py", "source_designer.js", "db.py", "studio.js","system.js"):
+
+        if options.get("notes"):
+            z.writestr("VERSION.txt",options["notes"]+"\n")
+        for filename in ("__init__.py", "policy.py", "access.py", "flows.py", "datasets.py", "tasks.py", "login.html", "host.py", "runtime.py","migrations.py","contracts.py","operations.py","launch.py", "app.py", "plugins.py", "registry.py",
+                         "pack_services.py", "action_contracts.py", "document_flow.py", "capabilities.py", "ai_gateway.py", "ledger.py", "connectors.py", "model_client.py", "source_docs.py", "source_designer.js", "datasets.js", "task_board.js", "db.py", "studio.js","system.js"):
             z.write(ROOT_DIR / "server" / filename, "server/" + filename)
         for name in ("prototypes/canvasdesk-builder-v1.html", "docs/block-capabilities.json", "docs/block-capabilities.html"):
             z.write(ROOT_DIR / name, name)
-        for name in ("Dockerfile", ".dockerignore", "build.sh", "README.md"):
+        for name in ("Dockerfile", ".dockerignore", "build.sh", "README.md", "build-desktop.py", "desktop_entry.py", "viewer.swift"):
             z.write(ROOT_DIR / "scripts/runtime" / name, name)
         ext = ROOT_DIR / "extensions"
         pinned = json.loads(release.get("block_library") or "{}").get("current")
@@ -36,10 +41,11 @@ def package(project, release, store, options, documents=None):
             if internal:
                 raise ProjectError("公开进阶库与内部组件不能混合打包。")
             verify_library(pinned["files"])
+            manifest["frozenPlugins"] = True
             for name, value in pinned["files"].items():
                 z.writestr("extensions/"+name, value)
         elif (ext / "registry.json").is_file():
-            runtime = json.loads((ext/"registry.json").read_text())["runtime"]
+            runtime = json.loads((ext/"registry.json").read_text(encoding="utf-8"))["runtime"]
             names = ["registry.json", "runtime.sig", *runtime["hashes"]]
             for catalog in runtime["catalogs"]:
                 if catalog.get("optional") and not internal:
@@ -48,7 +54,7 @@ def package(project, release, store, options, documents=None):
                 if file.parent != ext or not file.is_file():
                     raise ProjectError("选中的组件目录不完整。")
                 names.append(file.name)
-                names.extend(i["file"] for i in json.loads(file.read_text())["items"] if i.get("file"))
+                names.extend(i["file"] for i in json.loads(file.read_text(encoding="utf-8"))["items"] if i.get("file"))
             if internal:
                 names.extend(f.name for f in ext.glob("private_*_ext.py"))
             for n in names:
@@ -61,7 +67,15 @@ def package(project, release, store, options, documents=None):
             for table in CONFIG_TABLES:
                 rows = store._fetchall(db, "SELECT * FROM "+table)
                 if table == "cd_assets":
-                    rows = [row for row in rows if row["category"] not in EDITOR_ASSETS]
+                    # A saved but unused code revision must not leak into a downloadable package.
+                    from . import flows, tasks
+                    used = {n["action"] for f in config["cd_flows"] for n in flows.read_spec(json.loads(f["definition"]))["nodes"]
+                            if n["type"]=="code"}
+                    keep = {r["id"] for r in tasks.project_codes(db) if r["action"] in used}
+                    rows = [row for row in rows if row["category"] not in EDITOR_ASSETS
+                            and (row["category"]!="backend_code" or row["id"] in keep)]
+                    if any(row["category"] == "model_checks" for row in rows):
+                        z.write(ext / "model_rules.py", "extensions/model_rules.py")
                 if table == "cd_plugins":
                     if pinned:
                         rows = json.loads(release["block_library"])["plugins"]
@@ -72,7 +86,9 @@ def package(project, release, store, options, documents=None):
             if options.get("data") is True:
                 for table in DATA_TABLES:
                     with z.open("data/"+table+".jsonl", "w") as file:
-                        for row in db.execute("SELECT * FROM "+table):
+                        rows = (datasets.snapshot_cursor(store,db,table,manifest["connectors"])
+                                if table in ("cd_source_data","cd_source_batches") else db.execute("SELECT * FROM "+table))
+                        for row in rows:
                             file.write((json.dumps(dict(row), ensure_ascii=False, default=str)+"\n").encode())
         manifest["hasData"] = options.get("data") is True
         if manifest["connectors"] is not None:
@@ -85,5 +101,9 @@ def package(project, release, store, options, documents=None):
         if documents:
             manifest["sourceDocuments"] = True
             z.writestr("connector-documents.json", json.dumps(documents,ensure_ascii=False))
+        # Only files selected by this export are eligible for desktop packaging.
+        manifest["resources"] = {i.filename:[i.file_size,i.CRC] for i in z.infolist()
+            if i.filename.startswith(("prototypes/","docs/","data/","extensions/","server/")) and
+               not (i.filename.startswith("server/") and i.filename.endswith(".py")) or i.filename=="connector-documents.json"}
         z.writestr("release.json", json.dumps(manifest, ensure_ascii=False, default=str))
     return output.getvalue()

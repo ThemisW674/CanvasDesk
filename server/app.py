@@ -451,6 +451,8 @@ class CanvasDeskAPI:
                 rec = self.store.get_plugin(plugin_id)
                 if not rec or not rec.get("enabled"):
                     return _json_response(404, {"ok": False, "error": f"未找到已启用的能力积木：{plugin_id}"})
+                if plugin_id+"/"+action_id in self.store.disabled_actions():
+                    return _json_response(403, {"ok": False, "error": "管理员已停用此接口。"})
                 if "expectedContract" in data:
                     from .action_contracts import resolve, BindingError
                     try:

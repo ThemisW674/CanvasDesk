@@ -35,6 +35,47 @@ def definition(record):
     return {key: record[key] for key in DEFINITION}
 
 
+def source_refs(config):
+    """Only explicit bindings. Never infer business dependencies from code or sample values."""
+    main = config.get("dataSourceId")
+    if isinstance(main, str) and main:
+        yield "", main
+    more = config.get("sources")
+    if isinstance(more, dict):
+        for slot, source in more.items():
+            if isinstance(source, str) and source:
+                yield slot, source
+    adapter = config.get("connectorId")
+    if isinstance(adapter, str) and adapter and main != PREFIX + adapter:
+        yield "adapter", PREFIX + adapter
+
+
+def template_snapshot(store, pages):
+    used = {src[len(PREFIX):] for page in pages.values() for block in page.get("blocks", [])
+            for _, src in source_refs(block.get("config") or {}) if src.startswith(PREFIX)}
+    result = []
+    from . import contracts
+    used.update(k[len(PREFIX):] for k in contracts.sources(store) if k.startswith(PREFIX))
+    for rec in store.list_connector_adapters():
+        if rec["id"] not in used:
+            continue
+        if rec["adapterKind"] != "mapped":
+            raise ValueError("纯净模板不包含可执行接入器。请先将绑定改为字段映射，或使用配置版本。")
+        plan = validate(json.loads(rec["adapterCode"]))
+        # The recipient maps its own source names. Only the output contract survives.
+        fields = [dict(f, source=f["key"]) for f in plan["fields"]]
+        spec = dict(id=rec["id"], name=rec["name"], version=rec["version"], sourceId="local",
+                    adapterKind="mapped", endpointUrl="", authHeader="Authorization", targetNamespace="default_sync",
+                    adapterCode=json.dumps(dict(format="json", path="", fields=fields), ensure_ascii=False))
+        if SECRET.search(json.dumps(spec, ensure_ascii=False)):
+            raise ValueError("请先移除接入器字段或名称中的敏感信息。")
+        result.append(spec)
+        used.discard(rec["id"])
+    if used:
+        raise ValueError("存在失效的接入器绑定，请先在中台设计中检查。")
+    return result
+
+
 def snapshot(store, project):
     result = []
     for rec in store.list_connector_adapters():
@@ -75,7 +116,7 @@ def validate(plan):
     return plan
 
 
-def parse(plan, raw):
+def parse(plan, raw, *, allow_empty=False):
     validate(plan)
     if not isinstance(raw, str) or len(raw.encode()) > LIMIT:
         raise ValueError("单次数据上限 256 KB，请缩小范围。")
@@ -94,7 +135,7 @@ def parse(plan, raw):
             data = list(reader)
     except (KeyError, TypeError, json.JSONDecodeError, csv.Error, RecursionError) as exc:
         raise ValueError("无法读取数据，请检查格式与数组路径。") from exc
-    if not isinstance(data, list) or not 1 <= len(data) <= 300:
+    if not isinstance(data, list) or len(data)>300 or not data and not allow_empty:
         raise ValueError("每次需 1 至 300 条记录，未替换已保存的数据。")
     rows = []
     for index, item in enumerate(data, 1):
@@ -166,15 +207,19 @@ def preview(store, req):
     return dict(ok=True, rawText=raw, rows=parse(plan, raw))
 
 
+def local_status(rec):
+    return dict(local=True, revision=rec["localRevision"], day="", batch="", updatedAt=rec["localUpdated"], warning="")
+
+
 def table(store, rec):
     plan = validate(json.loads(rec["adapterCode"]))
     if "localRows" in rec:
-        rows, updated = rec["localRows"], "本地映射 · " + rec["localUpdated"]
+        rows, updated, info = rec["localRows"], "本地映射 · " + rec["localUpdated"], local_status(rec)
     else:
-        rows, updated = store.read_source_rows(fingerprint(rec))
+        rows, updated, info = store.read_source_rows(fingerprint(rec), with_status=True)
     columns = [dict(key=f["key"], label=f["label"], type=f["type"], width=144, agg="none")
                for f in plan["fields"]]
     return dict(id=PREFIX + rec["id"], name=rec["name"], engine=store.engine, kind="connector",
                 writable=False, version=rec["version"], referenceRow=None, defaultPinned={},
                 sqlPreview=f"v{rec['version']} · {updated or '待导入'}", columns=columns,
-                rows=rows, total=len(rows), updatedAt=updated)
+                rows=rows, total=len(rows), updatedAt=updated, dataset=info)

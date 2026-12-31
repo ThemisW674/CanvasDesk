@@ -39,6 +39,54 @@ class ProjectTest(unittest.TestCase):
             finally:
                 center.close()
 
+    def test_trial_drafts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            center = ProjectCenter(directory, 0)
+            try:
+                model = dict(name="客户", fields=[dict(key="name", label="名称", type="text")])
+                flow = dict(name="定时记录", nodes=[dict(type="log")], defaults={},
+                            schedule=dict(kind="interval", seconds=120))
+                request = dict(name="体验", engine="sqlite", drafts=dict(model=model, flow=flow))
+                def save(revision, draft):
+                    payload = json.dumps(dict(revision=revision, draft=draft)).encode()
+                    return json.loads(center.route(None, "POST", "/trial-drafts", payload)[2])["revision"]
+                draft = dict(current="aa", pages={"aa": {}}, application={}, studio=dict(model=[model], flow=[]))
+                rev = save("", draft)
+                self.assertEqual(center.read_drafts()["draft"], draft)
+                with self.assertRaises(ProjectError):
+                    save("", None)
+                save(rev, None)
+                self.assertIsNone(center.read_drafts()["draft"])
+                def create():
+                    return json.loads(center.route(None, "POST", "/projects", json.dumps(request).encode())[2])
+                flow["nodes"] = [dict(type="record")]
+                with self.assertRaises(ProjectError):
+                    create()
+                self.assertFalse(center.stores)
+                flow["nodes"] = [dict(type="log")]
+                request["drafts"] = dict(model=[model, model], flow=[flow, dict(flow, name="复核")])
+                with self.assertRaises(ProjectError):
+                    create()
+                request["drafts"]["model"][1] = dict(model, name="产品")
+                for dedicated in (False, True):
+                    if dedicated:
+                        with socket.socket() as sock:
+                            sock.bind(("127.0.0.1", 0))
+                            request["port"] = sock.getsockname()[1]
+                    result = create()
+                    self.assertEqual(result["id"] in center.ports, dedicated)
+                    db = sqlite3.connect(Path(directory)/(result["id"]+".db"))
+                    try:
+                        self.assertCountEqual(db.execute("SELECT name FROM cd_models").fetchall(), [("客户",), ("产品",)])
+                        plan, due = db.execute("SELECT plan,next_at FROM cd_schedules").fetchone()
+                        self.assertTrue(json.loads(plan)["paused"])
+                        self.assertFalse(due)
+                        self.assertFalse(db.execute("SELECT * FROM cd_runs").fetchall())
+                    finally:
+                        db.close()
+            finally:
+                center.close()
+
     def test_sqlite(self):
         self.exercise("sqlite", "")
 
@@ -51,6 +99,7 @@ class ProjectTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         center = ProjectCenter(temp.name, 0, pg)
         self.addCleanup(lambda: center.close())
+        self.assertEqual(center.main.server_address[0], "127.0.0.1")
 
         def request(path, data=None, method=None, status=200):
             code, _, body = center.route(None, method or ("GET" if data is None else "POST"),
@@ -111,9 +160,17 @@ class ProjectTest(unittest.TestCase):
             body = dict(payload=dict(bond="样例一", issuer="甲", targetAmountYi=10))
             request(api("run", endpoint+"create_record"), body, status=400)
             request(api("run", endpoint+"create_record"), dict(body, confirmed=True))
+        for category in ("composition", "look"):
+            request(api("edit", "assets"), dict(id="saved_"+category, name=category, category=category, payload={}))
+        self.assertEqual(len(request(api("edit", "assets"))["assets"]), 2)
         for version, mode in enumerate(("clean", "copy", "link"), 1):
             result = request(base + "publish", {"mode": mode, "confirm": True}, status=201)
             self.assertEqual(result["version"], version)
+            self.assertEqual([a["category"] for a in request(api("v"+str(version), "assets"))["assets"]], ["look"])
+            if mode != "link":
+                with sqlite3.connect(center.catalog) as db:
+                    key = db.execute("SELECT storage FROM releases WHERE project=? AND version=?", (pid, version)).fetchone()[0]
+                self.assertEqual([a["category"] for a in center.store(engine, key).list_assets()], ["look"])
         request(api("edit", "pages/test"), {"name": "新稿", "blocks": []}, "PUT")
         request(api("v3", "pages/test"), {"blocks": []}, "PUT", 403)
         update = dict(config, layout="board", name="新版</script><script>bad()", theme="paper", fields=[])

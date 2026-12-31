@@ -10,6 +10,7 @@ in deployed mode. Compatible with:
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 import re
 import time
@@ -21,6 +22,23 @@ from typing import Any
 
 
 BLOCK_CATALOG = Path(__file__).resolve().parents[1] / "docs" / "block-capabilities.json"
+
+
+@lru_cache(maxsize=1)
+def design_book():
+    return json.loads(BLOCK_CATALOG.read_text(encoding="utf-8"))["designGuides"]
+
+
+def design_guide(key=None):
+    book = design_book()
+    if key is None:
+        key = book["default"]
+    if not isinstance(key, str) or key not in book["profiles"]:
+        raise ValueError("请选择项目内的一套排版规范。")
+    spec = book["profiles"][key]
+    return dict(id=key, name=spec["name"], instructions="\n".join([
+        book["instruction"], spec["name"] + " · " + spec["position"],
+        f"未手调时建议间距 {spec['gap']} px。", *book["rules"]]))
 
 
 def development_guide(catalog: dict[str, Any], task: str) -> str:
@@ -219,6 +237,8 @@ def run_ai_assist(cfg: dict[str, Any], task: str, prompt: str, context: dict[str
         if task in {"formula", "button_js", "block_code"}:
             catalog = json.loads(BLOCK_CATALOG.read_text(encoding="utf-8"))
             sys_msg = development_guide(catalog, task) + "\n\n" + sys_msg
+            if task in {"button_js", "block_code"}:
+                sys_msg += "\n" + design_guide(ctx.get("designGuide"))["instructions"]
         res = call_chat_completion(
             base_url=str(cfg.get("baseUrl") or ""),
             api_key=str(cfg.get("apiKey") or ""),
@@ -231,6 +251,8 @@ def run_ai_assist(cfg: dict[str, Any], task: str, prompt: str, context: dict[str
             timeout=45,
         )
         output = _strip_code_fence(res["content"])
+        if task in {"button_js", "block_code"} and re.search(r'''[✨🪄]|["'](?:lucide-)?(?:sparkles|wand-sparkles)["']''', output, re.I):
+            return {"ok": False, "error": "请按项目排版规范移除装饰性闪光或魔法棒图标。"}
         if task in {"button_js", "block_code"} and re.search(r"\beval\s*\(|new\s+Function\s*\(", output):
             return {"ok": False, "error": "安全拦截：生成的代码包含禁止的 eval / new Function，已拒绝采用"}
         return {

@@ -4,7 +4,7 @@ import math
 import re
 
 KINDS = ("groups", "portfolios", "grants", "scopes", "params")
-TARGET = re.compile(r"(?:page:[\w-]+|button:[\w-]+:[\w-]+:[\w-]+|flow:[\w-]+|action:write:[\w.-]+|(?:read|write|export):md_[a-f0-9]+)")
+TARGET = re.compile(r"(?:page:[\w-]+|button:[\w-]+:[\w-]+:[\w-]+|flow:[\w-]+|action:write:[\w.-]+|(?:read|write|export):md_[a-f0-9]+|(?:field|editField|exportField):md_[a-f0-9]+:[a-z][a-z0-9_]{0,39}|api:[a-z][a-z0-9_]{0,39})")
 
 
 def load(db, pid):
@@ -100,6 +100,10 @@ def update(db, pid, data):
             if not re.fullmatch(r"md_[a-f0-9]+",key) or not isinstance(field,str) or not re.fullmatch("[a-z][a-z0-9_]{0,39}",field):
                 raise ValueError("请选择自建模型和投组字段。")
             record["field"] = field
+            if item.get("match","portfolio") not in ("portfolio","login","dept","job"):
+                raise ValueError("请核对范围匹配方式。")
+            if item.get("match","portfolio")!="portfolio":
+                record["match"]=item["match"]
         elif kind == "params":
             value = item.get("value")
             if not (isinstance(value,str) and len(value)<=2048 or isinstance(value,int) and abs(value)<=2**53-1 or isinstance(value,float) and math.isfinite(value)):
@@ -122,6 +126,8 @@ def resolve(config, who):
         else:
             blocked.update(grant["targets"])
     return dict(who, permissions=rights, groups=sorted(groups), portfolios=portfolios, blocked=blocked,
+                scopeValues={} if admin else {mid:([who[s["match"]]] if who.get(s["match"]) else [])
+                    for mid,s in config["scopes"].items() if s.get("match","portfolio")!="portfolio"},
                 scopes={} if admin else {mid:item["field"] for mid,item in config["scopes"].items()},
                 params={k:v["value"] for k,v in config["params"].items()})
 

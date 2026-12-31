@@ -1,0 +1,166 @@
+/* Local editor surfaces only. Keep glass, dark mode and reduced transparency from the host. */
+#cdDesignHub{
+  --dh-accent:#255cc4;--dh-wash:color-mix(in srgb,var(--dh-accent) 9%,var(--surface));
+  --dh-plain:color-mix(in srgb,var(--surface) var(--cd-panel-opacity,92%),transparent);--dh-sub:color-mix(in srgb,var(--ink) 65%,var(--surface));
+  width:min(1100px,96vw);height:min(778px,93dvh);max-width:none;max-height:none;overflow:hidden;
+  margin:auto;padding:0;background:var(--dh-plain);backdrop-filter:blur(34px) saturate(135%);
+  border:1px solid color-mix(in srgb,var(--line) 53%,transparent);border-radius:22px;
+  box-shadow:0 25px 85px #15294133,0 4px 15px #17325112;color:var(--ink);font:inherit;font-size:13px;
+}
+html[data-theme=dark] #cdDesignHub{--dh-accent:#8fb8ff}
+html[data-transparency=reduce] #cdDesignHub{--dh-plain:var(--surface);backdrop-filter:none}
+@media(prefers-reduced-transparency:reduce){#cdDesignHub{--dh-plain:var(--surface);backdrop-filter:none}}
+#cdDesignHub::backdrop{background:#18253848;backdrop-filter:blur(4px)}
+#cdDesignHub[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#cdDesignHub [hidden]{display:none!important}
+#cdDesignHub button{color:inherit;font:inherit;cursor:pointer}
+#cdDesignHub button:not(.btn){border:0;background:none}
+#cdDesignHub :is(button,input,select,textarea,summary):focus-visible,.dh-file:focus-within{outline:2px solid var(--dh-accent);outline-offset:1px}
+#cdDesignHub .btn,.dh-file{border-radius:9px;min-height:32px;padding:6px 12px;font-weight:500;font-size:12px;line-height:1.45}
+#cdDesignHub .btn.primary{background:#245ac6;color:#fff;border-color:transparent;box-shadow:0 2px 5px #1251bb20}
+#cdDesignHub .btn.primary:hover{background:#15469f}
+#cdDesignHub .dh-bar,#cdDesignHub .dh-foot,.dh-head,.dh-tools,.dh-bar b,.dh-bar nav,.cd-hub-samples{
+  display:flex;align-items:center;gap:8px;min-width:0
+}
+#cdDesignHub .dh-bar{padding:18px 24px 12px;justify-content:space-between;gap:18px}
+.dh-bar b{font-size:16px;white-space:nowrap}
+.dh-bar b svg{color:var(--dh-accent)}
+.dh-bar nav{gap:4px;background:var(--surface-alt);padding:4px;border-radius:12px;flex-wrap:wrap}
+#cdDesignHub .dh-bar button{padding:7px 13px;border-radius:9px;font-size:13px;white-space:nowrap;color:var(--dh-sub)}
+#cdDesignHub .dh-bar button:hover,.dh-list>div:hover{background:var(--dh-wash)}
+#cdDesignHub .dh-bar button[aria-pressed=true]{color:var(--dh-accent);background:var(--surface);box-shadow:0 1px 5px #16325717;font-weight:600}
+#cdDesignHub .dh-bar .dh-x{font:22px/1 sans-serif;padding:5px 9px}
+.dh-main{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:7px 28px 22px;outline:0;overflow-wrap:anywhere}
+.dh-head{margin:8px 0 17px;flex-wrap:wrap;gap:12px}
+.dh-head h2{font-size:17px;line-height:1.4;margin:0 auto 0 0;letter-spacing:-.2px}
+.dh-tools{flex-wrap:wrap}
+.dh-file{position:relative;overflow:hidden}
+.dh-file input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.dh-grid,.dh-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-content:start}
+.dh-grid.dh-many{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.dh-grid>*{min-width:0}
+#cdDesignHub .dh-card,.dh-pane{
+  display:flex;flex-direction:column;align-items:stretch;gap:9px;padding:14px;text-align:left;
+  color:var(--ink);background:var(--surface);box-shadow:0 1px 6px #233b6f0d,0 0 0 1px color-mix(in srgb,var(--line) 73%,transparent);border-radius:16px
+}
+#cdDesignHub .dh-card{min-height:0;white-space:normal;overflow-wrap:anywhere}
+#cdDesignHub button.dh-card:hover{box-shadow:0 0 0 1.5px var(--dh-accent),0 5px 13px #1c397615}
+.dh-thumb{display:grid;place-items:center;overflow:hidden;border-radius:10px;background:linear-gradient(120deg,color-mix(in srgb,var(--tint) 14%,var(--surface)),color-mix(in srgb,var(--tint) 5%,var(--surface-alt)));padding:4%}
+.dh-thumb svg{width:100%;max-height:207px;display:block;border-radius:6px;box-shadow:0 6px 13px #1f375e1c}
+.dh-grid .dh-thumb svg{max-height:142px;width:auto;max-width:100%;aspect-ratio:360/166}
+.dh-card>span:not(.dh-caption){display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin-top:2px}
+.dh-card strong,.dh-pane strong{font-size:16px;line-height:1.38}
+.dh-card small,.dh-pane small,.dh-list small,.dh-caption{font-size:12px;line-height:1.6;color:var(--dh-sub);font-weight:400;margin:0;white-space:pre-line}
+.dh-card small{flex-shrink:0}
+.dh-card em{font-weight:500;color:var(--dh-accent);font-style:normal;font-size:12px;margin-top:auto}
+.dh-pane{padding:19px;gap:15px;line-height:1.55;align-self:start}
+.dh-two>div{min-width:0}
+.dh-two>div>*+*{margin-top:15px}
+.dh-two>.dh-pane>*+*{margin-top:0}
+.dh-pane label:not(.dh-file){display:grid;gap:6px;color:var(--dh-sub);font-size:12px}
+.dh-pane label.dh-check{display:flex;align-items:center}
+.dh-pane details label{margin-top:10px}
+.dh-pane p{white-space:pre-wrap;margin:0}
+.dh-pane pre{max-height:215px;width:100%;overflow:auto;font-size:11px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-alt);border-radius:9px}
+.dh-pane summary{cursor:pointer;color:var(--dh-accent);font-size:12px}
+#dhAi:not(:empty){display:grid;gap:10px;background:var(--dh-wash);padding:14px;border-radius:11px}
+#cdDesignHub :is(textarea,select,input:not([type=checkbox],[type=file])){
+  font:inherit;color:var(--ink);border-radius:9px;min-height:35px;background:var(--surface-alt);
+  border:1px solid var(--line);padding:8px;min-width:0;max-width:100%;resize:vertical
+}
+.dh-pane :is(select,textarea,input:not([type=checkbox],[type=file])){width:100%}
+.dh-tools select{width:auto}
+.dh-tones{width:min(100%,264px);aspect-ratio:16/9;image-rendering:pixelated;border-radius:8px}
+.dh-filter{margin-bottom:14px}
+.dh-list{display:grid;gap:6px;margin:0 0 14px}
+.dh-list>div,.dh-list>div>button:not(.btn){display:flex;align-items:center;gap:12px;min-width:0;border-radius:10px}
+.dh-list>div{background:var(--surface-alt);padding-right:8px}
+.dh-list>div>button:not(.btn){flex:1;text-align:left;flex-wrap:wrap;min-height:48px;padding:10px 14px}
+.dh-list>div>button>b{flex:1;min-width:min(205px,100%);white-space:normal;overflow-wrap:anywhere}
+#cdDesignHub .dh-foot{padding:12px 24px 18px;background:color-mix(in srgb,var(--surface-alt) 52%,transparent)}
+#cdDesignHub .dh-foot:has([data-hub="compose"][hidden]):has(output:empty){display:none}
+#cdDesignHub .dh-foot button:not(.btn){text-align:left;color:var(--dh-sub);font-size:12px}
+.dh-foot output{flex:1;min-width:0;overflow-wrap:anywhere;text-align:right;color:var(--dh-accent);font-size:12px}
+#cdDesignHub[aria-busy=true] .dh-main{opacity:.74;pointer-events:none}
+.cd-hub-samples{flex-wrap:wrap;gap:4px;font-size:11px}
+.cd-hub-samples .btn{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:870px){
+  #cdDesignHub .dh-bar{flex-wrap:wrap;row-gap:9px;padding:13px 16px 8px}
+  .dh-bar nav{order:2;width:100%}
+  #cdDesignHub .dh-bar nav button{flex:auto;padding:6px 9px}
+  .dh-grid.dh-many{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dh-main{padding:8px 16px 18px}
+}
+@media(max-width:660px){
+  #cdDesignHub{height:96dvh;border-radius:16px}
+  #cdDesignHub .dh-bar nav button{font-size:12px;padding:6px}
+  .dh-grid,.dh-grid.dh-many,.dh-two{grid-template-columns:minmax(0,1fr);gap:12px}
+  .dh-head{margin:4px 0 14px;gap:9px}
+  .dh-head h2{font-size:15px}
+  #cdDesignHub .btn,.dh-file{font-size:12px;padding:6px 9px}
+  .dh-pane{padding:13px}
+  #cdDesignHub .dh-foot{padding:10px 15px;flex-wrap:wrap}
+  .dh-foot output:not(:empty){flex-basis:100%;order:-1;text-align:left}
+  .dh-foot button:first-child{margin-right:auto}
+  .dh-list>div>button:not(.btn){gap:7px}
+  .dh-tools{gap:6px}
+  .dh-card small{max-width:52%}
+  .dh-card>small{max-width:100%}
+}
+/* The opening choice and the import controls share one panel. */
+#cdDesignHub .dh-import-btn{display:inline-flex;align-items:center;gap:7px;color:var(--dh-accent);border-color:transparent;background:var(--dh-wash);font-weight:600}
+#cdDesignHub .dh-import-btn[aria-expanded=true] svg{transform:rotate(180deg)}
+#dhImport{margin:0 0 16px;padding:6px 8px;border-radius:13px;background:color-mix(in srgb,var(--surface) 75%,transparent)}
+.dh-choices{display:grid;grid-template-columns:1fr 1fr auto;gap:8px}
+#cdDesignHub .dh-choices>*{display:flex;align-items:center;gap:10px;min-width:0;padding:9px 13px;border-radius:9px;cursor:pointer}
+#cdDesignHub .dh-choices :is(svg,b){flex:none;color:var(--dh-accent)}
+#cdDesignHub .dh-choices :is(small,[data-hub=kit-tools]),#dhNetwork :is(small,span){font-size:12px;color:var(--dh-sub);line-height:1.55}
+#cdDesignHub .dh-choices>:hover,#cdDesignHub .dh-choices>[aria-expanded=true]{background:var(--dh-wash)}
+#dhImport :is(#dhNetwork,#dhKitTools){padding:9px 12px 7px}
+#dhNetwork .dh-tools>*{min-width:0}
+#dhNetwork :is(input,span){flex:1}
+#dhNetwork small{display:block;margin-top:7px}
+#dhKitTools{justify-content:flex-end}
+.dh-grid.dh-tiles{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+#cdDesignHub .dh-tiles .dh-card{padding:10px 10px 12px;gap:7px;border-radius:14px}
+.dh-tiles .dh-thumb{padding:6%;border-radius:9px}
+.dh-tiles .dh-thumb svg{width:100%}
+.dh-tiles .dh-card>span{padding:0 3px}
+.dh-tiles .dh-card strong{font-size:15px}
+.dh-tiles .dh-caption{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+@media(max-width:1000px){.dh-grid.dh-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){
+  .dh-grid.dh-tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+  #cdDesignHub .dh-choices>*{gap:6px;padding:9px 6px}
+  #dhNetwork .dh-tools #dhSource,#dhNetwork .dh-tools #dhRelay{flex:1 0 100%;order:1}
+  #dhNetwork .dh-tools button{margin-left:auto}
+}
+@media(max-width:620px){
+  .dh-choices{gap:3px}
+  #cdDesignHub .dh-choices>*{display:grid;grid-template-columns:auto 1fr;padding:7px;gap:4px 6px}
+  #cdDesignHub .dh-choices small{grid-column:1/-1;font-size:11px}
+  #cdDesignHub .dh-choices svg{width:16px;height:16px}
+  #cdDesignHub .dh-choices>[data-hub=kit-tools]{display:block;padding:5px}
+  #dhImport{padding:5px;margin-bottom:12px}
+  #dhImport :is(#dhNetwork,#dhKitTools){padding:6px}
+  #cdDesignHub .dh-tiles .dh-card{padding:8px}
+  .dh-tiles .dh-card>span:not(.dh-caption){display:grid;gap:1px;align-items:start}
+  .dh-tiles .dh-card>span small{max-width:none}
+  .dh-tiles .dh-caption{display:none}
+  #cdDesignHub .dh-head:has(.dh-import-btn){flex-wrap:nowrap;justify-content:space-between}
+  #cdDesignHub .dh-import-btn{flex-shrink:0;white-space:nowrap}
+}
+@media(max-height:735px) and (min-width:1001px){
+  .dh-tiles .dh-thumb{padding:4%}
+  .dh-tiles .dh-thumb svg{width:auto;max-height:11.8dvh}
+  .dh-tiles .dh-caption{display:none}
+  #cdDesignHub .dh-bar{padding-block:12px 6px}
+  #cdDesignHub .dh-foot{padding-block:9px 13px}
+  .dh-head{margin-block:4px 12px}
+}
+.dh-progress{display:flex;gap:6px;margin:0 0 14px;min-width:0}
+.dh-progress span{flex:1 1 0;max-width:76px;color:var(--dh-sub);font-size:11px;line-height:1.5;text-align:center}
+.dh-progress span::before{content:"";display:block;height:3px;margin-bottom:5px;border-radius:3px;background:var(--dh-wash)}
+.dh-progress span.ok::before{background:#299862}
+.dh-progress span.stop::before{background:#d35754}
+#cdDesignHub .dh-list .dh-progress{flex:1 1 235px;margin:0}

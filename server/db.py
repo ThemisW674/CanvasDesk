@@ -224,7 +224,30 @@ def infer_columns_from_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return cols
 
 
-EDITOR_ASSETS = {"wire_data", "code_template", "button_script"}
+EDITOR_ASSETS = {"graph_layout", "composition", "wire_data", "code_template", "button_script", "motion_recipe"}
+
+
+def valid_feedback(kind, feedback):
+    """Validate declarative slots only. The mounted library resolves effect identifiers."""
+    if kind not in ("button", "metric", "table", "block") or not isinstance(feedback, dict) or not feedback:
+        return False
+    allowed = {"hover": None, "press": None, "rest": None}
+    if kind == "block":
+        allowed["scroll"] = ("rise", "zoom", "parallax", "pin", "fade")
+    if kind == "button":
+        allowed.update(pending=("waiting",), success=("check", "glow"), error=("shake", "warn"))
+    elif kind in ("metric", "table"):
+        allowed["change"] = ("roll",) if kind == "metric" else ("row-flash",)
+    return all(k in allowed and isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,47}", v)
+               and (allowed[k] is None or v in allowed[k]) for k, v in feedback.items())
+
+
+# Only these business tables can cross a version boundary. Schedules, workflow
+# history, credentials, source documents, model definitions and code stay local.
+SHARED_TABLES = ("cd_model_rows", "core_projects", "core_ext_records", "core_metric_watch",
+                 "cd_source_data", "cd_source_batches", "cd_workflow_runs", "cd_source_holds", "cd_clock_gate")
+SHARED_VIEWS = ("v_core_projects", "v_core_group_summary")
+_BUSINESS_SQL = re.compile(r"\b(FROM|JOIN|UPDATE|INTO)(\s+)(" + "|".join(SHARED_TABLES + SHARED_VIEWS) + r")\b", re.I)
 
 
 class CanvasStore:
@@ -285,14 +308,46 @@ class CanvasStore:
             finally:
                 conn.close()
 
+    business = None
+
+    def with_business(self, url, project):
+        """Use a fixed control database. Qualify only server-owned business SQL."""
+        if not re.fullmatch("[0-9a-f]{24}", project):
+            raise ValueError("共用业务库缺少有效项目编号。")
+        view = copy.copy(self)
+        if self.engine == "sqlite":
+            path = Path(url[10:])
+            if not url.startswith("sqlite:///") or not path.is_absolute() or not path.is_file() or path.samefile(self.db_path):
+                raise ValueError("原业务库不存在或与运行目录冲突。")
+            view.business = ("business", path.resolve().as_uri()+"?mode=rw", project)
+        else:
+            if self.database_url != url or self.namespace == "cd_"+project:
+                raise ValueError("请使用独立的运行模式连接原业务库。")
+            view.business = ("cd_"+project, "", project)
+        view._connect().close()
+        return view
+
     def _connect(self) -> Any:
         if self.engine == "postgresql":
             options = {"options": "-csearch_path=" + self.namespace, "connect_timeout": 5} if self.namespace else {}
-            return self._psycopg.connect(self.database_url, row_factory=self._pg_dict_row, **options)
-        if self._mem_conn is not None:
+            conn = self._psycopg.connect(self.database_url, row_factory=self._pg_dict_row, **options)
+        elif self._mem_conn is not None:
             return self._mem_conn
-        conn = sqlite3.connect(self._sqlite_uri, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        else:
+            conn = sqlite3.connect(self._sqlite_uri, check_same_thread=False, uri=bool(self.business))
+            conn.row_factory = sqlite3.Row
+        if self.business:
+            schema, uri, pid = self.business
+            try:
+                if uri:
+                    conn.execute("ATTACH DATABASE ? AS business", (uri,))
+                owner = conn.execute(f"SELECT project FROM {schema}.cd_business_owner").fetchone()
+                if not owner or owner["project"] != pid:
+                    raise ValueError("项目不一致")
+                conn.commit()
+            except Exception as exc:
+                conn.close()
+                raise ValueError("请检查业务库的项目编号、共享授权和读写权限。") from exc
         return conn
 
     def _close_if_needed(self, conn: Any) -> None:
@@ -301,6 +356,8 @@ class CanvasStore:
         conn.close()
 
     def _ph(self, sql: str) -> str:
+        if self.business:
+            sql = _BUSINESS_SQL.sub(lambda m: m[1]+m[2]+self.business[0]+"."+m[3], sql)
         return sql.replace("?", "%s") if self.engine == "postgresql" else sql
 
     def _fetchall(self, conn: Any, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -339,6 +396,11 @@ class CanvasStore:
     def _ensure_source_data(conn):
         conn.execute("CREATE TABLE IF NOT EXISTS cd_source_data (fingerprint TEXT PRIMARY KEY, "
                      "rows_json TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS cd_source_batches (
+            id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, created TEXT NOT NULL,
+            report TEXT NOT NULL, rows_json TEXT)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS cd_source_batch_time ON cd_source_batches(fingerprint, created)")
+        conn.execute("CREATE TABLE IF NOT EXISTS cd_source_holds (event_id TEXT PRIMARY KEY, batch TEXT NOT NULL)")
 
     def _init_sqlite(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -835,9 +897,17 @@ class CanvasStore:
                     })
                 for item in self.list_connector_adapters():
                     if item["adapterKind"] == "mapped":
+                        from .datasets import read_info
+                        fingerprint = connectors.fingerprint(item)
+                        current = self._fetchone(conn,"SELECT updated_at FROM cd_source_data WHERE fingerprint=?",(fingerprint,))
+                        info = read_info(self,conn,fingerprint,current["updated_at"] if current else "")
+                        if self._document_location:
+                            local = self.get_connector_adapter_secret(item["id"])
+                            if "localRows" in local:
+                                info = connectors.local_status(local)
                         builtins.append(dict(id=connectors.PREFIX + item["id"], name=item["name"],
                                              engine=self.engine, kind="connector", writable=False,
-                                             adapterId=item["id"], version=item["version"]))
+                                             adapterId=item["id"], version=item["version"],dataset=info))
                 return builtins
             finally:
                 self._close_if_needed(conn)
@@ -1297,11 +1367,11 @@ class CanvasStore:
         with self._lock:
             conn = self._connect()
             try:
-                rows=self._fetchall(conn,"SELECT id, schema_json, version FROM cd_pages ORDER BY updated_at ASC")
+                rows=self._fetchall(conn,"SELECT id, schema_json, version FROM cd_pages ORDER BY updated_at ASC, id")
                 pages = {pr["id"]: json.loads(pr["schema_json"]) for pr in rows}
                 snaps: dict[str, list[dict[str, Any]]] = {}
                 if not snapshots:
-                    return {"pages": pages, "snapshots": {}}
+                    return {"pages": pages, "snapshots": {}, "versions":{r["id"]:r["version"] for r in rows}}
                 for sr in self._fetchall(conn, "SELECT page_id, ver, note, schema_json, created_at FROM cd_page_snapshots ORDER BY id ASC"):
                     snaps.setdefault(sr["page_id"], []).append({"ver": sr["ver"], "time": sr["created_at"], "note": sr["note"], "schema": json.loads(sr["schema_json"])})
                 return {"pages": pages, "snapshots": snaps, "versions":{r["id"]:r["version"] for r in rows}}
@@ -1309,6 +1379,11 @@ class CanvasStore:
                 self._close_if_needed(conn)
 
     def save_page(self, page_id: str, schema: dict[str, Any], note: str = "", expected=None) -> dict[str, Any]:
+        from .ledger import transaction
+        with transaction(self, True) as conn:
+            return self.save_page_in(conn, page_id, schema, note, expected)
+
+    def save_page_in(self, conn, page_id, schema, note, expected):
         if not re.match(r"^[a-z][a-z0-9_-]{1,63}$", str(page_id or "")):
             raise ValueError("页面 ID 格式不合法")
         if not isinstance(schema, dict) or not isinstance(schema.get("blocks"), list):
@@ -1316,26 +1391,20 @@ class CanvasStore:
         now = utc_now_iso()
         name = str(schema.get("name") or page_id)[:80]
         schema_txt = json.dumps(schema, ensure_ascii=False)
-        with self._lock:
-            conn = self._connect()
-            try:
-                cur = self._fetchone(conn, "SELECT version FROM cd_pages WHERE id = ?", (page_id,))
-                conflict = "此页已在其他窗口保存。当前草稿已保留，请先核对另一窗口的版本。"
-                if expected is not None and expected != (cur["version"] if cur else 0):
-                    raise ValueError(conflict)
-                if cur:
-                    ver_num = int(cur["version"]) + 1
-                    if not self._execute(conn, "UPDATE cd_pages SET name = ?, schema_json = ?, version = ?, updated_at = ? WHERE id = ? AND version = ?", (name, schema_txt, ver_num, now, page_id, cur["version"])):
-                        raise ValueError(conflict)
-                else:
-                    ver_num = 1
-                    self._execute(conn, "INSERT INTO cd_pages (id, name, schema_json, version, updated_at) VALUES (?, ?, ?, ?, ?)", (page_id, name, schema_txt, ver_num, now))
-                ver_label = f"v1.{ver_num}"
-                self._execute(conn, "INSERT INTO cd_page_snapshots (page_id, ver, note, schema_json, created_at) VALUES (?, ?, ?, ?, ?)", (page_id, ver_label, note.strip() or f"保存发布 {len(schema['blocks'])} 个画布块", schema_txt, now))
-                conn.commit()
-                return {"ok": True, "pageId": page_id, "version": ver_num, "ver": ver_label, "updatedAt": now}
-            finally:
-                self._close_if_needed(conn)
+        cur = self._fetchone(conn, "SELECT version FROM cd_pages WHERE id = ?", (page_id,))
+        conflict = "此页已在其他窗口保存。当前草稿已保留，请先核对另一窗口的版本。"
+        if expected is not None and expected != (cur["version"] if cur else 0):
+            raise ValueError(conflict)
+        if cur:
+            ver_num = int(cur["version"]) + 1
+            if not self._execute(conn, "UPDATE cd_pages SET name = ?, schema_json = ?, version = ?, updated_at = ? WHERE id = ? AND version = ?", (name, schema_txt, ver_num, now, page_id, cur["version"])):
+                raise ValueError(conflict)
+        else:
+            ver_num = 1
+            self._execute(conn, "INSERT INTO cd_pages (id, name, schema_json, version, updated_at) VALUES (?, ?, ?, ?, ?)", (page_id, name, schema_txt, ver_num, now))
+        ver_label = f"v1.{ver_num}"
+        self._execute(conn, "INSERT INTO cd_page_snapshots (page_id, ver, note, schema_json, created_at) VALUES (?, ?, ?, ?, ?)", (page_id, ver_label, note.strip() or f"保存发布 {len(schema['blocks'])} 个画布块", schema_txt, now))
+        return {"ok": True, "pageId": page_id, "version": ver_num, "ver": ver_label, "updatedAt": now}
 
     # ===== Audit Logs =====
     def list_audit_logs(self, limit: int = 80) -> list[dict[str, Any]]:
@@ -1471,10 +1540,26 @@ class CanvasStore:
     # ===== Versioned Capability Plugins (cd_plugins) =====
     _frozen_plugins = None
 
-    def with_frozen_plugins(self, rows):
+    library_files = None
+
+    def with_frozen_plugins(self, rows, files=None):
         view = copy.copy(self)
         view._frozen_plugins = rows
+        view.library_files = files
         return view
+
+    @staticmethod
+    def disabled_interfaces(conn):
+        rows = conn.execute("SELECT payload_json FROM cd_assets WHERE category='interface_off'")
+        return {json.loads(row["payload_json"] if isinstance(row,dict) else row[0])["action"] for row in rows}
+
+    def disabled_actions(self):
+        with self._lock:
+            conn = self._connect()
+            try:
+                return self.disabled_interfaces(conn)
+            finally:
+                self._close_if_needed(conn)
 
     def list_plugins(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -1593,7 +1678,7 @@ class CanvasStore:
                 rows = self._fetchall(conn, "SELECT * FROM cd_assets WHERE category = ? ORDER BY updated_at DESC", (category,)) if category else self._fetchall(conn, "SELECT * FROM cd_assets ORDER BY updated_at DESC")
                 return [
                     {"id": r["id"], "category": r["category"], "name": r["name"], "desc": r["description"], "version": r.get("version") or "1.0.0", "sourceId": r.get("source_id") or "local", "payload": json.loads(r["payload_json"] or "{}"), "updatedAt": r["updated_at"]}
-                    for r in rows
+                    for r in rows if r["category"] not in ("model_checks", "backend_code", "interface_off", "graph_layout")
                 ]
             finally:
                 self._close_if_needed(conn)
@@ -1604,11 +1689,14 @@ class CanvasStore:
         nm = str(name or "").strip()[:80]
         if not re.match(r"^[a-zA-Z][a-zA-Z0-9_-]{2,48}$", aid):
             raise ValueError("资产 ID 需以字母开头，3–49 位字母/数字/下划线/连字符")
-        if cat not in {"look", "shape", "motion", "chart_svg", "table_preset", "text_snippet", "wire_actions", *EDITOR_ASSETS}:
+        if cat == "graph_layout" or cat not in {"look", "shape", "motion", "chart_svg", "table_preset", "text_snippet", "wire_actions", *EDITOR_ASSETS}:
             raise ValueError(f"不支持的资产分类：{cat}")
         if not nm:
             raise ValueError("资产名称不能为空")
         clean_payload = dict(payload or {})
+        if cat == "motion_recipe" and (set(clean_payload) != {"kind", "feedback"} or
+                not valid_feedback(clean_payload["kind"], clean_payload["feedback"])):
+            raise ValueError("动效组合只接受匹配对象的阶段配置。")
         for k in ("css", "svg", "html"):
             if k in clean_payload and isinstance(clean_payload[k], str):
                 clean_payload[k] = re.sub(r"<\s*/?\s*script[^>]*>", "", clean_payload[k], flags=re.IGNORECASE)
@@ -1631,7 +1719,7 @@ class CanvasStore:
         with self._lock:
             conn = self._connect()
             try:
-                n = self._execute(conn, "DELETE FROM cd_assets WHERE id = ?", (asset_id,))
+                n = self._execute(conn, "DELETE FROM cd_assets WHERE id = ? AND category NOT IN ('model_checks','backend_code','interface_off','graph_layout')", (asset_id,))
                 conn.commit()
                 return n > 0
             finally:
@@ -1710,16 +1798,26 @@ class CanvasStore:
                                       hasSecret=bool(rec.get("credentialEnv"))) for rec in definitions}
         return view
 
-    def read_source_rows(self, fingerprint):
+    def read_source_rows(self, fingerprint, *, with_status=False):
         with self._lock:
             conn = self._connect()
             try:
+                if with_status:
+                    from .datasets import read_info
+                    conn.execute("BEGIN" if self.engine=="sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 row = self._fetchone(conn, "SELECT * FROM cd_source_data WHERE fingerprint=?", (fingerprint,))
-                return (json.loads(row["rows_json"]), row["updated_at"]) if row else ([], "")
+                rows, stamp = (json.loads(row["rows_json"]), row["updated_at"]) if row else ([], "")
+                if with_status:
+                    try:
+                        return rows, stamp, read_info(self,conn,fingerprint,stamp)
+                    finally:
+                        conn.rollback()
+                return rows, stamp
             finally:
                 self._close_if_needed(conn)
 
-    def _map_adapter_public(self, r: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _map_adapter_public(r: dict[str, Any]) -> dict[str, Any]:
         return {
             "id": r["id"], "name": r["name"], "adapterKind": r["adapter_kind"], "version": r["version"],
             "sourceId": r.get("source_id") or "local", "endpointUrl": r.get("endpoint_url") or "",
@@ -1832,9 +1930,8 @@ class CanvasStore:
                         (aid, name, kind, next_ver, source_id, endpoint_url, auth_header, secret_token, target_ns, code, json.dumps(history, ensure_ascii=False), now),
                     )
                 if rows is not None:
-                    self._execute(conn, "INSERT INTO cd_source_data (fingerprint,rows_json,updated_at) VALUES (?,?,?) "
-                                  "ON CONFLICT(fingerprint) DO UPDATE SET rows_json=excluded.rows_json, updated_at=excluded.updated_at",
-                                  (connectors.fingerprint(spec), json.dumps(rows, ensure_ascii=False), now))
+                    from .datasets import import_rows
+                    import_rows(self,conn,spec,rows,operator)
                     self._insert_audit(conn, now, operator, "connector:import", f"connector:{aid}", [aid],
                                        f"导入 v{next_ver} 共 {len(rows)} 条")
                 self._insert_audit(conn, now, operator, "connector:save", f"PUT /api/v1/connectors/{aid}", [aid], f"保存数据源接入器「{name}」v{next_ver}")

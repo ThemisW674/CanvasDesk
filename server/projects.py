@@ -6,21 +6,63 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import threading
 import logging
-from contextlib import closing
+from contextlib import closing, contextmanager
+from datetime import date
 from server.host import Host, ProjectError, HOST, workspace, check_server_blocks
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from server import ledger, access, flows, assistant, connectors, source_docs, policy
-from server.agent import AgentBridge
+from server import ledger, access, flows, assistant, development, acceptance, connectors, datasets, source_docs, policy, project_health, site_plan, workbench_plan
+from server.agent import AgentBridge, SERIES_CHARTS, plain, property_spec, valid_part_style
+from server.ai_gateway import design_book
+from server import version_notes, designs, design_hub, public_resources, community_outbox
 from server.registry import library_files, is_private_pack, verify_library, enable_pinned_pack
 from server.app import _json_response
-from server.db import CanvasStore, ROOT_DIR, utc_now_iso
+from server.db import CanvasStore, EDITOR_ASSETS, ROOT_DIR, utc_now_iso, valid_feedback
 
-BUSINESS = ("cd_source_data", "cd_model_rows", "core_projects", "core_metric_watch", "core_ext_records", "cd_workflow_runs")
-CONFIG = ("cd_flows", "cd_models", "cd_assets", "cd_plugins", "cd_datasources")
+BUSINESS = ("cd_source_data", "cd_source_batches", "cd_model_rows", "core_projects", "core_metric_watch", "core_ext_records", "cd_workflow_runs")
+CONFIG = ("cd_flows", "cd_models", "cd_contracts", "cd_assets", "cd_plugins", "cd_datasources")
+
+
+def effective_link_count(page):
+    """Saved-page equivalent of collectEffectiveBlockLinks. Return counts, never block payloads."""
+    blocks={b["id"]:b for b in (page.get("blocks") or []) if isinstance(b,dict) and isinstance(b.get("id"),str)}
+    tables={key for key,b in blocks.items() if b.get("type")=="fin-grid"}
+    controls={key:[c for c in (b.get("config") or {}).get("controls",[]) if isinstance(c,dict)]
+              for key,b in blocks.items() if b.get("type")=="toolbar"}
+    pairs=set()
+    count=0
+    for link in page.get("links") or []:
+        if not isinstance(link,dict):
+            continue
+        a,b=link.get("fromBlockId"),link.get("toBlockId")
+        if a not in blocks or b not in blocks or a==b:
+            continue
+        if link.get("peerId"):
+            if not (any(c.get("id")==link.get("controlId") for c in controls.get(a,[]))
+                    and any(c.get("id")==link["peerId"] for c in controls.get(b,[]))):
+                continue
+        elif link.get("controlId") or (a in tables and b in controls) or (b in tables and a in controls):
+            continue
+        count+=1
+        pairs.add(frozenset((a,b)))
+    for key,block in blocks.items():
+        cfg=block.get("config") or {}
+        if key in controls:
+            for c in controls[key]:
+                target=c.get("targetTableId")
+                if not c.get("unbound"):
+                    count+=sum(target==t or (target=="all" and t not in (c.get("exceptTables") or [])) for t in tables)
+        else:
+            target=cfg.get("targetTableId")
+            pair=frozenset((key,target))
+            if not cfg.get("unbound") and target in blocks and pair not in pairs:
+                pairs.add(pair)
+                count+=1
+    return count
 
 
 def application_json(app):
@@ -31,9 +73,34 @@ def application_json(app):
     if type(app.get("revision", 0)) is not int:
         raise ProjectError("设置版本无效。")
     if app.get("theme", "classic_blue") not in (
-        "minimal", "classic_blue", "navy_workbench", "issuance_glass", "midnight_liquid", "graphite", "pine", "paper"
+        "minimal", "classic_blue", "ios_liquid", "navy_workbench", "issuance_glass", "midnight_liquid", "graphite", "pine", "paper"
     ):
         raise ProjectError("未知的基础主题。")
+    if not isinstance(app.get("themeAddon",""),str) or not re.fullmatch(r"(?:[a-z][a-z0-9-]{1,47})?",app.get("themeAddon","")):
+        raise ProjectError("请检查附属主题编号。")
+    for key, choices in (("sidebarMode", ("divided", "floating", "inset")), ("textStyle", ("normal", "large", "bold")),
+                         ("transparency", ("full", "custom", "reduce"))):
+        if key in app and app[key] not in choices:
+            raise ProjectError("无效的外观选项。")
+    amount = app.get("glassAmount", 30)
+    if type(amount) is not int or not 5 <= amount <= 45:
+        raise ProjectError("透明度应为 5 至 45 之间的整数。")
+    if "designGuide" in app and (not isinstance(app["designGuide"],str) or app["designGuide"] not in design_book()["profiles"]):
+        raise ProjectError("请选择一套排版规范。")
+    if "spacing" in app:
+        spacing = app["spacing"]
+        if (not isinstance(spacing, dict) or set(spacing) != {"x", "y"}
+                or any(type(v) is not int or not 0 <= v <= 32 for v in spacing.values())):
+            raise ProjectError("横向和纵向间距应为 0 至 32 之间的整数。")
+    if type(app.get("breadcrumbs",False)) is not bool:
+        raise ProjectError("面包屑导航只支持开启或关闭。")
+    for key, limit in (("siteHeader", 80), ("siteFooter", 180)):
+        if not isinstance(app.get(key, ""), str) or len(app.get(key, "")) > limit:
+            raise ProjectError("请检查全站页眉、页脚长度。")
+    defaults = app.get("motionDefaults", {})
+    if not isinstance(defaults, dict) or any(kind not in ("button", "metric", "table") or
+            not valid_feedback(kind, feedback) for kind, feedback in defaults.items()):
+        raise ProjectError("请检查项目默认动效的对象类型和阶段。")
     palette = app.get("palette", {})
     if not isinstance(palette, dict) or any(not re.fullmatch(r"#[a-fA-F0-9]{6}", str(v)) for v in palette.values()):
         raise ProjectError("请检查配色。")
@@ -51,7 +118,54 @@ def application_json(app):
         raise ProjectError("自定义设置的键名无效。")
     if len({f["key"] for f in fields}) != len(fields):
         raise ProjectError("自定义设置不能重名。")
+    for field in fields:
+        if field.get("type") == "date" and field.get("value", "") != "":
+            value = field["value"]
+            try:
+                if date.fromisoformat(value).isoformat() != value:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise ProjectError("项目日期参数应为有效的 YYYY-MM-DD 日期。") from None
     return json.dumps(app, ensure_ascii=False)
+
+
+def publication_library(row, pages, template):
+    """Lock signed display components even when the desktop mount is browser-local."""
+    pinned = json.loads(row["block_library"] or "{}").get("current")
+    blocks, charts = [], []
+    for page in pages.values():
+        for block in page.get("blocks", []):
+            cfg = block.get("config") or {}
+            if (cfg.get("externalView") is True or cfg.get("visualView") is True or
+                    block.get("type")=="data-view" and (cfg.get("board") is not None or cfg.get("viewMode")=="task-board")):
+                blocks.append(block)
+            if block.get("type") == "chart-deck" and str(cfg.get("chartType")) in SERIES_CHARTS:
+                charts.append(cfg["chartType"])
+    if not blocks and not charts:
+        if pinned:
+            verify_library(pinned.get("files"))
+        return pinned
+    files = pinned["files"] if pinned else library_files()
+    manifest = json.loads(files["registry.json"])
+    capabilities = manifest.get("capabilities", {})
+    for block in blocks:
+        flag = "boardView" if block.get("type")=="data-view" else (
+            "externalView" if block["config"].get("externalView") else "visualView")
+        if not capabilities.get(block.get("type"), {}).get(flag):
+            raise ProjectError("当前进阶库缺少展示积木，请先核对挂载版本。")
+    available = set(manifest.get("seriesCharts", []))
+    if not available.issuperset(charts):
+        raise ProjectError("当前进阶库缺少所需图表，请先核对挂载版本。")
+    try:
+        verify_library(files)
+    except ValueError as exc:
+        raise ProjectError("请为项目挂载签名的公开进阶库后再打包。") from exc
+    if template:
+        for block in blocks:
+            params = block["config"].get("direction", {}).get("params", {})
+            if "url" in params:
+                params["url"] = ""
+    return pinned or {"repo": "local/desktop", "files": files}
 
 
 def transfer(source, target, include_data, definitions):
@@ -60,12 +174,11 @@ def transfer(source, target, include_data, definitions):
         src.execute("BEGIN" if source.engine == "sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         for table in CONFIG + (BUSINESS if include_data else ()):
             where = " WHERE kind = 'db_table'" if table == "cd_datasources" else ""
-            if table == "cd_source_data":
-                keys = [connectors.fingerprint(item) for item in definitions if item["adapterKind"] == "mapped"]
-                if not keys:
-                    continue
-                query = "SELECT * FROM cd_source_data WHERE fingerprint IN (" + ",".join("?" for _ in keys) + ")"
-                cursor = src.execute(source._ph(query), keys)
+            if table == "cd_assets":
+                excluded = ",".join("?" for _ in EDITOR_ASSETS)
+                cursor = src.execute(source._ph(f"SELECT * FROM cd_assets WHERE category NOT IN ({excluded})"), tuple(EDITOR_ASSETS))
+            elif table in ("cd_source_data","cd_source_batches"):
+                cursor = datasets.snapshot_cursor(source,src,table,definitions)
             else:
                 cursor = src.execute(f"SELECT * FROM {table}{where}")
             columns = [field[0] for field in cursor.description]
@@ -79,6 +192,7 @@ def transfer(source, target, include_data, definitions):
                 dst.execute(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
                             f"COALESCE(MAX(id), 1), COUNT(*) > 0) FROM {table}")
         dst.execute("UPDATE cd_flows SET seconds=0, next_at=0")
+        ledger.restore_checks(target, dst)
         dst.commit()
     # Keep verified local helpers usable in a clean or copy release without copying connector secrets.
     for plugin in source.list_plugins():
@@ -119,10 +233,13 @@ class ProjectCenter(Host):
                     db.execute(f"ALTER TABLE {table} ADD COLUMN application TEXT NOT NULL DEFAULT '{{}}'")
                 if table == "releases" and "connectors" not in columns:
                     db.execute("ALTER TABLE releases ADD COLUMN connectors TEXT")
+                if table == "releases" and "environment" not in columns:
+                    db.execute("ALTER TABLE releases ADD COLUMN environment TEXT")
             source_docs.initialize(db)
             self.main = self.listener(port)
             self.home = f"http://{HOST}:{self.main.server_port}/"
             self.agent = AgentBridge(self.root,self.main.server_port)
+            self.development = development.Tasks()
             for pid, custom in db.execute("SELECT id, port FROM projects WHERE port IS NOT NULL"):
                 try:
                     self.start_port(pid, custom)
@@ -132,6 +249,7 @@ class ProjectCenter(Host):
         self.stop_timers = threading.Event()
         self.timers = threading.Thread(target=self.schedule, daemon=True, name="project-timers")
         self.timers.start()
+        community_outbox.start(self)
 
     def schedule(self):
         while not self.stop_timers.wait(5):
@@ -167,6 +285,11 @@ class ProjectCenter(Host):
                     namespace="cd_" + key if pg else "", initialize=create, seed_demo=demo)
                 ledger.initialize(self.stores[key])
                 flows.initialize(self.stores[key])
+                if not create:
+                    with closing(self.connect()) as db:
+                        row = db.execute("SELECT block_library FROM projects WHERE id=?", (key,)).fetchone()
+                    if row and row[0]:
+                        self.stores[key].library_files = (json.loads(row[0]).get("current") or {}).get("files")
             except Exception as exc:
                 self.stores.pop(key, None)
                 raise ProjectError("数据库无法打开，请检查驱动、连接和独立模式创建权限。") from exc
@@ -177,6 +300,174 @@ class ProjectCenter(Host):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.ports[pid] = server
 
+    def read_personal(self, filename, key, valid, label):
+        path = self.root/filename
+        try:
+            if path.is_symlink():
+                raise ValueError()
+            if not path.exists():
+                return {"revision": "", key: None}
+            data = json.loads(path.read_text("utf-8"))
+            if (data["format"] != 1 or not re.fullmatch("[a-f0-9]{32}", data["revision"])
+                    or not valid(data[key])):
+                raise ValueError()
+            return {"format": 1, "revision": data["revision"], key: data[key]}
+        except (OSError, ValueError, KeyError, TypeError):
+            return {"error": f"{label}损坏或版本不兼容，原文件已保留。"}
+
+    def read_drafts(self):
+        return self.read_personal("trial-drafts.json", "draft", self.valid_draft, "草稿")
+
+    @staticmethod
+    def valid_edit_rules(value):
+        if not isinstance(value,dict) or set(value)!={"prompt","share"} or type(value["share"]) is not bool:
+            return False
+        prompt=value["prompt"]
+        if prompt is None:
+            return not value["share"]
+        return (plain(prompt,2000) and bool(prompt.strip()) and "://" not in prompt
+                and not re.search(r"[\ud800-\udfff]",prompt))
+
+    def read_edit_rules(self):
+        return self.read_personal("ai-edit-rules.json","rules",self.valid_edit_rules,"AI 编辑规则")
+
+    def edit_prompt(self,external=False):
+        rules=self.read_edit_rules().get("rules")
+        if not rules or (external and not rules["share"]):
+            return assistant.DEFAULT_EDIT_RULES
+        return rules["prompt"] or assistant.DEFAULT_EDIT_RULES
+
+    def edit_rules(self,method,body):
+        with self.lock:
+            current=self.read_edit_rules()
+            if method=="GET":
+                return _json_response(200,dict(current,default=assistant.DEFAULT_EDIT_RULES,order=assistant.EDIT_ORDER))
+            if "error" in current:
+                raise ProjectError(current["error"])
+            data=json.loads(body)
+            if (not isinstance(data,dict) or set(data)!={"revision","rules"}
+                    or not self.valid_edit_rules(data["rules"])):
+                raise ProjectError("请输入 1 至 2000 字纯文本，请移除网址、标记和凭据。")
+            if data["revision"]!=current["revision"]:
+                return _json_response(409,{"error":"其他窗口已更新规则，请复制未保存的文字后重新打开。"})
+            rules=data["rules"]
+            rules["prompt"]=(rules["prompt"] or assistant.DEFAULT_EDIT_RULES).strip()
+            if rules["prompt"]==assistant.DEFAULT_EDIT_RULES:
+                rules={"prompt":None,"share":False}
+            return _json_response(200,self.write_personal("ai-edit-rules.json",rules=rules))
+
+    @staticmethod
+    def valid_part_presets(items):
+        if not isinstance(items,list) or len(items)>32:
+            return False
+        fields=property_spec()["partStyle"]["fields"]
+        names=set()
+        for item in items:
+            if not isinstance(item,dict) or set(item)!={"name","style"}:
+                return False
+            name=item["name"]
+            if (not plain(name,32) or not name.strip() or name.strip()!=name or name in names
+                    or re.search(r"[\x00-\x1f\ud800-\udfff]",name)
+                    or not item["style"] or not valid_part_style(item["style"],fields)):
+                return False
+            names.add(name)
+        return True
+
+    def read_toolbar(self):
+        return self.read_personal("toolbar-preferences.json", "toolbar", self.valid_toolbar, "工具栏偏好")
+
+    @staticmethod
+    def valid_toolbar(value):
+        groups = {"deskAI", "deskPages", "deskAppearance", "deskData", "deskManage", "deskCapture", "deskHelp"}
+
+        def ids(seq, limit=256):
+            return (isinstance(seq, list) and len(seq) <= limit
+                    and all(isinstance(i, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,160}", i) for i in seq)
+                    and len(set(seq)) == len(seq))
+
+        if not isinstance(value, dict):
+            return False
+        if "layout" in value:
+            layout = value["layout"]
+            if not (isinstance(layout, dict) and set(layout) == {"sidebarCollapsed", "sidebarWidth"}
+                    and isinstance(layout["sidebarCollapsed"], bool)
+                    and type(layout["sidebarWidth"]) is int and 176 <= layout["sidebarWidth"] <= 300):
+                return False
+        return (set(value) - {"layout"} == {"hover", "pins", "hidden", "groups", "order"}
+                and isinstance(value["hover"], bool) and ids(value["pins"], 5) and ids(value["hidden"])
+                and ids(value["groups"]) and set(value["groups"]) <= groups
+                and isinstance(value["order"], dict) and value["order"].keys() <= groups
+                and all(ids(items) for items in value["order"].values()))
+
+    @staticmethod
+    def valid_draft(draft):
+        if draft is None:
+            return True
+        if not (isinstance(draft, dict) and isinstance(draft.get("pages"), dict)
+                and isinstance(draft.get("current"), str) and draft["current"] in draft["pages"]
+                and isinstance(draft.get("application"), dict) and isinstance(draft.get("studio"), dict)):
+            return False
+        for kind, key in (("flow", "nodes"), ("model", "fields")):
+            items = draft["studio"].get(kind)
+            if not isinstance(items, list) or not all(isinstance(item, dict) and isinstance(item.get(key), list)
+                                                       for item in items):
+                return False
+        return True
+
+    def save_drafts(self, data):
+        # dispatch holds the project center lock. Keep a revision even after clearing.
+        current = self.read_drafts()
+        if "error" in current:
+            raise ProjectError(current["error"])
+        if not isinstance(data, dict) or data.get("revision") != current["revision"]:
+            raise ProjectError("草稿已在其他窗口更改，请重新打开体验画布。")
+        if "draft" not in data or not self.valid_draft(data["draft"]):
+            raise ProjectError("体验草稿格式无效。")
+        return self.write_personal("trial-drafts.json", draft=data["draft"])
+
+    def write_personal(self, filename, **fields):
+        revision = secrets.token_hex(16)
+        value = dict(format=1, revision=revision, **fields)
+        with tempfile.TemporaryDirectory(dir=self.root) as folder:
+            temp = Path(folder)/filename
+            with temp.open("w", encoding="utf-8") as stream:
+                json.dump(value, stream, ensure_ascii=False, allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp, self.root/filename)
+        return {"revision": revision}
+
+    @staticmethod
+    def trial_definitions(data):
+        # Validate before allocating a port or creating a project database.
+        drafts = data.get("drafts", {})
+        if not isinstance(drafts, dict) or drafts.keys() - {"model", "flow"}:
+            raise ProjectError("体验草稿格式无效。")
+        def items(kind):
+            value = drafts.get(kind, [])
+            return value if isinstance(value, list) else [value]
+
+        models, plans = [], []
+        try:
+            for model in items("model"):
+                model = dict(name=model["name"], fields=model["fields"])
+                ledger.model_schema(model)
+                models.append(model)
+            for flow in items("flow"):
+                flow = {k: flow[k] for k in ("name", "nodes", "schedule", "defaults")}
+                if (not isinstance(flow["nodes"], list) or not isinstance(flow["schedule"], dict)
+                        or flow["schedule"].get("kind") == "event"
+                        or any(n["type"] not in ("formula", "condition", "approval", "log") for n in flow["nodes"])):
+                    raise ProjectError("请在项目内配置后端节点和上游流程。")
+                flows.design(None, flow, {}, preview=True)
+                plans.append(flow)
+            for group in (models, plans):
+                if len({item["name"].strip().casefold() for item in group}) != len(group):
+                    raise ProjectError("同类草稿名称重复，请先修改名称。")
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ProjectError("请补全流程节点和模型字段后重试。") from exc
+        return models, plans
+
     def create(self, db, data):
         name = str(data.get("name") or "").strip()
         engine, port = data.get("engine"), data.get("port")
@@ -184,17 +475,27 @@ class ProjectCenter(Host):
             raise ProjectError("请输入项目名称并选择数据库。")
         if port is not None and (type(port) is not int or not 1024 <= port <= 65535):
             raise ProjectError("独立端口须为 1024 至 65535 的整数。")
+        item = design_hub.template(self, data) if "gallery" in data else None
         initial = data.get("application", {})
         if not isinstance(initial, dict):
             raise ProjectError("项目设置格式错误。")
-        app = application_json(dict(initial, name=name, revision=0))
         pages = data.get("pages", {})
+        if item:
+            pages, initial = designs.build(item, "pending")
+        if pages=={} and not data.get("demo") and not any(k in initial for k in ("home","menu","purpose")):
+            home="workspace_home"
+            initial=dict(initial,purpose="blank",omitExamples=True,home=home,
+                         menu=[dict(id=home,label="首页",icon="home",hidden=False,group="")])
+            pages={home:dict(id=home,name="首页",schemaVersion="1.0.0",pageMode="dashboard",
+                             blocks=[],blockGroups=[],links=[],plugins={},pageState={},allowUserResize=True)}
+        app = application_json(dict(initial, name=name, revision=0))
         if not isinstance(pages, dict) or any(
             not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", key) or not isinstance(page, dict)
             or page.get("id") != key or not isinstance(page.get("blocks"), list)
             for key, page in pages.items()
         ):
             raise ProjectError("画布格式无效，未创建项目。")
+        models, plans = self.trial_definitions(data)
         pid = secrets.token_hex(12)
         if port:
             if db.execute("SELECT 1 FROM projects WHERE port=?", (port,)).fetchone():
@@ -204,9 +505,16 @@ class ProjectCenter(Host):
             except OSError as exc:
                 raise ProjectError("该端口不可用，请更换或使用共享端口。") from exc
         try:
-            store = self.store(engine, pid, True, data.get("demo") is True)
+            store = self.store(engine, pid, True, item is None and data.get("demo") is True)
+            if item:
+                model = designs.seed_model(store, item, data.get("demo") is True)
+                pages, _ = designs.build(item, model)
             for key, page in pages.items():
                 store.save_page(key, page, "工作区初始画布")
+            for model in models:
+                ledger.define(store, model, "trial")
+            for flow in plans:
+                flows.design(store, flow, {}, actor="trial", start_paused=True)
             db.execute("INSERT INTO projects (id,name,engine,port,created,application) VALUES (?,?,?,?,?,?)",
                        (pid, name, engine, port, utc_now_iso(), app))
             db.commit()
@@ -218,31 +526,129 @@ class ProjectCenter(Host):
             raise
         return {"id": pid, "url": f"http://{HOST}:{port or self.main.server_port}/p/{pid}/"}
 
+    def preflight(self, db, row, mode, frozen=None):
+        """Read-only. Repeated under the project write lock before any snapshot."""
+        pid = row["id"]
+        if mode not in ("template","clean","copy","link"):
+            raise ProjectError("请选择发布方式。")
+        blockers, warnings, setup = [], [], []
+        registered = bool(db.execute("SELECT 1 FROM timers WHERE project=?", (pid,)).fetchone())
+        with self.project_reader(pid) as (conn, app):
+            report = project_health.inspect(conn,registered,self.timers.is_alive())
+        reasons = dict(model="找不到数据模型",source="数据源不可用",revision="表结构已变动，请核对写入字段",
+                       code="代码积木缺失",service="接口尚未启用",collection="采集来源或映射已变化，请重新确认",
+                       event="上游任务缺失",flow="流程不存在",page="页面跳转失效")
+        for item in report["issues"]:
+            if item["reason"] in reasons:
+                blockers.append((item.get("name") or "项目")+" · "+reasons[item["reason"]])
+        if report["running"] or report["waiting"]:
+            warnings.append("正在执行或待复核的任务留在开发版。")
+        if report["scheduled"]:
+            setup.append("重新确认定时计划，独立运行包默认暂停自动执行。")
+        if self.directory.enabled(pid):
+            setup.append("初始化本地管理员并分配权限，账号和口令不会随包导出。")
+        if mode == "link":
+            setup.append("连接原项目业务库，流程、凭据及调度独立保存。")
+        if mode=="copy":
+            warnings.append("此版本包含业务记录，下载时再次选择是否携带数据。")
+        store = self.store(row["engine"],pid)
+        pages = store.list_pages(snapshots=False)["pages"]
+        from . import teaching
+        cases=teaching.inspect(store,pages)
+        warnings.extend(cases["warnings"])
+        blockers.extend(cases["blockers"])
+        library=json.loads(row["block_library"] or "{}").get("current")
+        with self.project_reader(pid) as (conn,_):
+            refs=version_notes.dependencies(conn,pages,library)
+            meta=version_notes.metadata(conn,pages)
+        for item in refs["items"]:
+            if item["problem"]:
+                blockers.append(item["owner"]+" / "+item["name"]+" · "+item["problem"])
+        version_notes.compatibility(db,pid,mode,meta,warnings,setup)
+        if not pages:
+            warnings.append("项目尚无已保存的页面。")
+        try:
+            check_server_blocks(pages)
+            library=publication_library(row,pages,mode=="template")
+            defs = connectors.template_snapshot(store,pages) if mode=="template" else connectors.snapshot(store,pid)
+            setup.extend("配置"+v["name"]+("的映射和地址" if mode=="template" else "的凭据")
+                         for v in defs if mode=="template" or v.get("credentialEnv"))
+            if mode=="template" and report["flows"]:
+                warnings.append("模板保留流程结构，使用采集前需重新绑定并核对授权。")
+        except (ProjectError,ValueError) as exc:
+            blockers.append(str(exc))
+        from . import contracts
+        with ledger.transaction(store) as conn:
+            entries=[contracts.unpack(r) for r in store._fetchall(conn,"SELECT * FROM cd_contracts")]
+            views={c["id"] for c in entries if c["kind"]=="view"}
+            for c in entries:
+                try:
+                    contracts.validate(store,conn,c)
+                except ValueError as exc:
+                    blockers.append(c["name"]+" · "+str(exc))
+            for page in pages.values():
+                for b in page.get("blocks",[]):
+                    for _,key in connectors.source_refs(b.get("config") or {}):
+                        if key.startswith("view_") and key not in views:
+                            blockers.append("页面缺少关联视图。")
+        notes=None
+        if not blockers:
+            env=dict(name=row["name"],protected=self.directory.enabled(pid),system=policy.definitions(self.directory.settings(pid)))
+            inventory=version_notes.index(store,pages,app,defs,env,dict(current=library))
+            notes=version_notes.compare(db,pid,mode,inventory)
+            if frozen is not None:
+                frozen.update(env,inventory=inventory,notes=notes,design=meta)
+        return dict(ok=not blockers,blockers=list(dict.fromkeys(blockers)),warnings=warnings,setup=setup,notes=notes,
+                    pages=len(pages),models=report["models"],flows=len(report["flows"]),checkedAt=report["checkedAt"])
+
     def publish(self, db, row, data):
         mode, pid = data.get("mode"), row["id"]
-        if mode not in ("clean", "copy", "link") or data.get("confirm") is not True:
+        if mode not in ("template", "clean", "copy", "link") or data.get("confirm") is not True:
             raise ProjectError("请选择并确认发布策略。")
         source = self.store(row["engine"], pid)
-        key = pid
+        key = secrets.token_hex(12)
         with source._lock:
+            environment={}
+            check = self.preflight(db,row,mode,environment)
+            if not check["ok"]:
+                raise ProjectError("发布检查未通过 · "+"；".join(check["blockers"][:4]))
+            if "review" in data and data["review"]!=check["notes"]["check"]:
+                raise ProjectError("项目自上次核对后已变化，请重新预览版本差异。")
             pages = source.list_pages(snapshots=False)["pages"]
             check_server_blocks(pages)
-            definitions = connectors.snapshot(source, pid)
-            if mode != "link":
-                key = secrets.token_hex(12)
-                transfer(source, self.store(row["engine"], key, True), mode == "copy", definitions)
+            library = publication_library(row, pages, mode == "template")
+            app = row["application"]
+            if mode == "template":
+                definitions = connectors.template_snapshot(source, pages)
+                settings = json.loads(app)
+                for field in settings.get("fields", []):
+                    field["value"] = ""
+                app = json.dumps(settings, ensure_ascii=False)
+            else:
+                definitions = connectors.snapshot(source, pid)
+            if mode == "link":
+                with ledger.transaction(source, True) as conn:
+                    conn.execute("CREATE TABLE IF NOT EXISTS cd_business_owner (project TEXT PRIMARY KEY)")
+                    owner = conn.execute("SELECT project FROM cd_business_owner").fetchone()
+                    if owner and owner["project"] != pid:
+                        raise ProjectError("共享业务库与项目标识不一致。")
+                    if not owner:
+                        source._execute(conn,"INSERT INTO cd_business_owner VALUES (?)",(pid,))
+
+                    source._execute(conn,"INSERT INTO cd_clock_gate VALUES(1,'center',1,0) ON CONFLICT DO NOTHING")
+            transfer(source, self.store(row["engine"], key, True), mode == "copy", definitions)
             version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM releases WHERE project=?", (pid,)).fetchone()[0]
-            db.execute("INSERT INTO releases (project,version,mode,storage,pages,created,application,connectors) VALUES (?,?,?,?,?,?,?,?)",
-                       (pid, version, mode, key, json.dumps(pages, ensure_ascii=False), utc_now_iso(), row["application"],
-                        json.dumps(definitions, ensure_ascii=False)))
+            db.execute("INSERT INTO releases (project,version,mode,storage,pages,created,application,connectors,environment) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (pid, version, mode, key, json.dumps(pages, ensure_ascii=False), utc_now_iso(), app,
+                        json.dumps(definitions, ensure_ascii=False), json.dumps(environment, ensure_ascii=False)))
             # Published versions never follow a change in the project's mounted library.
-            library = json.loads(row["block_library"] or "{}").get("current")
             if library:
                 with ledger.transaction(source) as conn:
                     plugins = source._fetchall(conn, "SELECT * FROM cd_plugins ORDER BY updated_at DESC")
                 db.execute("UPDATE releases SET block_library=? WHERE project=? AND version=?",
                            (json.dumps({"current": library, "plugins":plugins}, ensure_ascii=False), pid, version))
-            source_docs.snapshot(db, pid, version, definitions)
+            if mode != "template":
+                source_docs.snapshot(db, pid, version, definitions)
             db.commit()
         return {"id": pid, "version": version}
 
@@ -256,11 +662,190 @@ class ProjectCenter(Host):
             projects.append(dict(row, url=url, versions=versions, unavailable=pid in self.unavailable))
         return {"projects": projects, "postgres": bool(self.pg_url), "port": self.main.server_port}
 
+    @contextmanager
+    def project_reader(self, pid):
+        # Browsing a project must not initialize a store, migrate tables or start its runtime.
+        with closing(self.connect()) as catalog:
+            row = catalog.execute("SELECT engine,application FROM projects WHERE id=?", (pid,)).fetchone()
+        if not row or not re.fullmatch(r"[a-f0-9]{24}", pid):
+            raise ValueError("项目不存在。")
+        path = (self.root / (pid + ".db")).absolute()
+        if row["engine"] == "sqlite" and not path.is_file():
+            raise ValueError("项目数据库文件缺失。请核对存档位置或恢复原库，不要新建同名空库。")
+        if row["engine"] == "postgresql" and not self.pg_url:
+            raise ValueError("未配置 PostgreSQL。请核对本机项目服务的数据库连接设置。")
+        try:
+            if row["engine"] == "sqlite":
+                conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+            else:
+                import psycopg
+                conn = psycopg.connect(self.pg_url, connect_timeout=5,
+                    options=f"-csearch_path=cd_{pid} -cdefault_transaction_read_only=on -cstatement_timeout=10000")
+            with closing(conn):
+                conn.execute("BEGIN" if row["engine"] == "sqlite" else "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                yield conn, json.loads(row["application"])
+        except Exception as exc:
+            raise ValueError("项目读取失败。请检查数据库连接、读取权限与存档版本。") from exc
+
+    def save_site(self, pid, store, actor, data):
+        """Publish the reviewed draft to the developer workspace, never to a release."""
+        if not isinstance(data,dict) or data.get("confirmed") is not True or not isinstance(data.get("id"),str):
+            raise ValueError("请在画布确认保存页面方案。")
+        with self.lock, closing(self.connect()) as catalog, catalog, ledger.transaction(store,True) as db:
+            # SQLite can commit pages and catalog settings in one multi-file transaction.
+            if store.engine=="sqlite":
+                db.execute("ATTACH DATABASE ? AS center",(str(self.catalog),))
+                settings,table=db,"center.projects"
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='cd_edit_drafts'").fetchone():
+                    raise ValueError("请先审核并暂存页面方案。")
+            else:
+                settings,table=catalog,"projects"
+                catalog.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT to_regclass('cd_edit_drafts') AS draft").fetchone()["draft"]:
+                    raise ValueError("请先审核并暂存页面方案。")
+                db.execute("LOCK TABLE cd_pages IN SHARE ROW EXCLUSIVE MODE")
+            args=(data["id"],actor)
+            row=store._fetchone(db,"SELECT payload FROM cd_edit_drafts WHERE id=? AND actor=?",args)
+            doc=json.loads(row["payload"]) if row else {}
+            if "siteRevision" not in doc:
+                raise ValueError("找不到本人的页面方案恢复点。请重新审核。")
+            plan=doc["changes"][0]
+            app=json.loads(settings.execute(f"SELECT application FROM {table} WHERE id=?",(pid,)).fetchone()["application"])
+            versions={r["id"]:r["version"] for r in store._fetchall(db,"SELECT id,version FROM cd_pages")}
+            if versions!=doc["versions"] or app.get("revision",0)!=doc["siteRevision"]:
+                raise ValueError("项目页面或菜单已变化。未覆盖任何内容，请刷新后重新规划。")
+            origin=doc["origin"]
+            original=json.loads(store._fetchone(db,"SELECT schema_json FROM cd_pages WHERE id=?",(origin,))["schema_json"])
+            items={m["id"]:m for m in app.get("menu",[])}
+            visible=[items.get(k,{"id":k}) for k in versions]
+            empty=not any(original.get(k) for k in ("blocks","links","blockGroups","systemPage"))
+            scope={"menu":visible}
+            if "modelVersions" in doc:
+                scope["data"]=workbench_plan.checked_models(store,db,plan,doc["modelVersions"])
+            proposal="工作台提案" if "modelVersions" in doc else "网站提案"
+            created=site_plan.expand(plan,scope,origin,empty)
+            mapping=workbench_plan.create_models(store,db,actor,plan)
+            results={}
+            menu=[]
+            for page in plan["pages"]:
+                key,name=page["id"],page["label"].strip()
+                item=items.get(key,dict(id=key,hidden=False,group="",icon="home" if key==plan["home"] else "page"))
+                menu.append(dict(item,label=name))
+                if key in created:
+                    base=original if key==origin else dict(id=key,schemaVersion="1.0.0",pageMode="dashboard",
+                        links=[],blockGroups=[],plugins={},pageState={},allowUserResize=True)
+                    schema=dict(base,name=name,blocks=created[key])
+                    if "ledger" in page:
+                        schema["links"]=workbench_plan.links(page,created[key])
+                        schema["blockGroups"]=workbench_plan.groups(page,created[key])
+                        group=page["ledger"].get("presentation",{}).get("menuGroup")
+                        if group:
+                            menu[-1]["group"]=group.strip()
+                        source=page["ledger"]["source"]
+                        for block in created[key]:
+                            if block["type"]=="fin-grid":
+                                block["config"]["dataSourceId"]=mapping.get(source,source)
+                    results[key]=store.save_page_in(db,key,schema,proposal+" · 人工确认",versions.get(key,0))
+                    results[key]["schema"]=schema
+            # Hidden entries and menu settings of unloaded optional pages are not part of this grant.
+            menu.extend(m for m in items.values() if m.get("hidden") or m["id"] not in versions)
+            if "purpose" in plan and app.get("purpose")!="blank":
+                raise ValueError("请在项目设置中修改已有项目的用途。")
+            if empty and len(versions)==1 and app.get("purpose")=="blank" and origin in created:
+                app.setdefault("designGuide",design_book()["default"])
+                app["purpose"]=plan.get("purpose","work" if "modelVersions" in doc else "business")
+            app.update(layout=plan["layout"],home=plan["home"],menu=menu,revision=doc["siteRevision"]+1)
+            settings.execute(f"UPDATE {table} SET application=? WHERE id=?",(application_json(app),pid))
+            store._insert_audit(db,utc_now_iso(),actor,"ai.site","agent/save-site",
+                                [p["id"] for p in plan["pages"]],proposal+" · 已审核保存，首页 "+plan["home"])
+            if "bundle" in doc:
+                from . import intelligence
+                intelligence.saved_bundle(store,db,actor,doc,results)
+            store._execute(db,"DELETE FROM cd_edit_drafts WHERE id=? AND actor=?",args)
+        return dict(pages=results,application=app)
+
+    def page_directory(self, pid):
+        with self.project_reader(pid) as (conn, app):
+            models, flows_count = conn.execute(
+                "SELECT (SELECT COUNT(*) FROM cd_models), (SELECT COUNT(*) FROM cd_flows)").fetchone()
+            saved = {}
+            for key, name, raw in conn.execute("SELECT id,name,schema_json FROM cd_pages ORDER BY updated_at,id"):
+                page = json.loads(raw)
+                saved[key] = dict(id=key, name=name, label=name, group="", hidden=False,
+                                  blocks=len(page.get("blocks") or []), links=len(page.get("links") or []),
+                                  effectiveLinks=effective_link_count(page))
+        pages = []
+        for item in app.get("menu", []):
+            page = saved.pop(item["id"], None)
+            if page:
+                page.update(label=str(item.get("label") or page["name"]), group=str(item.get("group") or ""),
+                            hidden=bool(item.get("hidden")))
+                pages.append(page)
+        pages.extend(saved.values())
+        visible = [p["id"] for p in pages if not p["hidden"]]
+        preferred = app.get("home") or ("workspace_home" if not app.get("menu") else None)
+        home = preferred if preferred in visible else next(iter(visible), None)
+        for page in pages:
+            page["home"] = page["id"] == home
+        return dict(pages=pages, models=models, flows=flows_count)
+
     def dispatch(self, dedicated, method, url, body, who):
         path = urlsplit(url).path
+        # Both loopback editor ports use the same directory. Standalone releases have no ProjectCenter.
+        if self.bind == HOST and method in ("GET", "POST"):
+            if not dedicated and path == "/resources" and method == "POST":
+                return _json_response(200, public_resources.library(self, body))
+            if not dedicated and path == "/design-hub":
+                return _json_response(200, design_hub.handle(self, method, body))
+            editor = re.fullmatch(r"/p/([a-f0-9]{24})/edit/(design-hub|resources)", path)
+            if editor and "admin" in who["permissions"] and dedicated in (None, editor[1]):
+                with self.lock, closing(self.connect()) as db:
+                    row = db.execute("SELECT engine FROM projects WHERE id=?", (editor[1],)).fetchone()
+                    if not row:
+                        return _json_response(404, {"error": "项目不存在。"})
+                    if editor[2] == "design-hub":
+                        store = self.store(row["engine"], editor[1])
+                if editor[2] == "resources":
+                    if method != "POST":
+                        return _json_response(405, {"error": "请从组件管理检查更新。"})
+                    return _json_response(200, public_resources.library(self, body))
+                return _json_response(200, design_hub.handle(self, method, body, store))
+        if self.bind==HOST and not dedicated and path=="/ai-edit-rules" and method in ("GET","POST"):
+            return self.edit_rules(method,body)
+        if self.bind==HOST and path=="/part-presets" and method in ("GET","POST"):
+            with self.lock:
+                current=self.read_personal("part-presets.json","presets",self.valid_part_presets,"精修预设")
+                if method=="GET":
+                    return _json_response(200,current)
+                if "error" in current:
+                    raise ProjectError(current["error"])
+                data=json.loads(body)
+                if (not isinstance(data,dict) or set(data)!={"revision","presets"}
+                        or not self.valid_part_presets(data["presets"])):
+                    raise ProjectError("请检查预设名称及样式，只能保存外观参数。")
+                if current["revision"]!=data["revision"]:
+                    return _json_response(409,{"error":"其他窗口已修改预设，请收起并重新打开预设。"})
+                return _json_response(200,self.write_personal("part-presets.json",presets=data["presets"]))
+        if self.bind == HOST and path == "/toolbar-preferences" and method in ("GET", "POST"):
+            with self.lock:
+                current = self.read_toolbar()
+                if method == "GET":
+                    return _json_response(200, current)
+                if "error" in current:
+                    raise ProjectError(current["error"])
+                data = json.loads(body)
+                if not isinstance(data, dict) or not self.valid_toolbar(data.get("toolbar")):
+                    raise ProjectError("工具栏偏好格式无效。")
+                if data.get("revision") != current["revision"]:
+                    return _json_response(409, {"error": "其他窗口已更新工具栏，请重新打开自定义工具栏。"})
+                return _json_response(200, self.write_personal("toolbar-preferences.json", toolbar=data["toolbar"]))
         if not dedicated and method=="POST" and path=="/_agent":
             try:
-                return _json_response(200,self.agent.call(json.loads(body),self.stores))
+                request=json.loads(body)
+                result=self.agent.call(request,self.stores,self.page_directory)
+                if request.get("name")=="block_catalog":
+                    result["editRules"]=assistant.edit_instructions(self.edit_prompt(external=True))
+                return _json_response(200,result)
             except (ValueError,KeyError,TypeError) as exc:
                 return _json_response(400,{"error":str(exc) if type(exc) is ValueError else "请求格式无效"})
         if method == "GET" and path == "/templates/showcase.json":
@@ -273,11 +858,18 @@ class ProjectCenter(Host):
                 return _json_response(200, {"files": library_files()})
             except (KeyError, ValueError, OSError):
                 return _json_response(404, {"error": "本机没有完整的进阶库，请选择文件夹。"})
+        if method == "GET" and path == "/docs/learn.html" and (ROOT_DIR / "docs/learn.html").is_file():
+            return 200, "text/html; charset=utf-8", (ROOT_DIR / "docs/learn.html").read_bytes()
         if method == "GET" and path in ("/p/docs/block-capabilities.html", "/docs/block-capabilities.html"):
             return 200, "text/html; charset=utf-8", (ROOT_DIR / "docs/block-capabilities.html").read_bytes()
         if method == "GET" and path == "/" and not dedicated:
-            return workspace(dict(view="trial", home=self.home, port=self.main.server_port))
+            return workspace(dict(view="trial", designHub=self.bind==HOST, draftStore=self.read_drafts(),
+                                  toolbarStore=self.read_toolbar() if self.bind == HOST else None, home=self.home, port=self.main.server_port,
+                                  guide=(ROOT_DIR / "docs/learn.html").is_file(),
+                                  desktop=getattr(self, "desktop", False)))
         with self.lock, closing(self.connect()) as db:
+            if not dedicated and path == "/trial-drafts" and method == "POST":
+                return _json_response(200, self.save_drafts(json.loads(body)))
             if not dedicated and path == "/projects":
                 if method == "GET":
                     return _json_response(200, self.listing(db))
@@ -287,27 +879,67 @@ class ProjectCenter(Host):
             if not match or (dedicated and dedicated != match[1]):
                 return _json_response(404, {"error": "入口不存在"})
             pid, view, suffix = match.groups()
+            if suffix in ("/directory", "/health"):
+                if view != "edit" or method != "GET" or "admin" not in who["permissions"]:
+                    return _json_response(403, {"error": "仅搭建管理员可检查项目。"})
+                try:
+                    if suffix == "/health":
+                        registered = bool(db.execute("SELECT 1 FROM timers WHERE project=?", (pid,)).fetchone())
+                        with self.project_reader(pid) as (conn, _):
+                            report = project_health.inspect(conn, registered, self.timers.is_alive())
+                        report["team"] = who["team"]
+                        report["events"] = project_health.events(self.directory, pid) if "audit" in who["permissions"] else None
+                        return _json_response(200, report)
+                    return _json_response(200, self.page_directory(pid))
+                except ValueError as exc:
+                    return _json_response(400, {"error": str(exc)})
             row = db.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
             if not row:
                 return _json_response(404, {"error": "项目不存在"})
+            if suffix in ("/dependencies","/version-diff"):
+                if view!="edit" or "admin" not in who["permissions"]:
+                    return _json_response(403,{"error":"仅搭建管理员可查看。"})
+                try:
+                    if suffix=="/dependencies" and method=="GET":
+                        with self.project_reader(pid) as (conn,_):
+                            pages={key:json.loads(raw) for key,raw in conn.execute("SELECT id,schema_json FROM cd_pages")}
+                            library=json.loads(row["block_library"] or "{}").get("current")
+                            return _json_response(200,version_notes.dependencies(conn,pages,library))
+                    if suffix=="/version-diff" and method=="POST":
+                        req=json.loads(body)
+                        if isinstance(req,dict):
+                            return _json_response(200,version_notes.version_diff(db,pid,req.get("before"),req.get("after")))
+                    return _json_response(400,{"error":"请核对查询条件。"})
+                except ValueError as exc:
+                    return _json_response(400,{"error":str(exc)})
+            if suffix=="/ai-edit-rules":
+                if self.bind!=HOST or view!="edit" or "admin" not in who["permissions"] or method not in ("GET","POST"):
+                    return _json_response(403,{"error":"仅本机搭建管理员可设置 AI 编辑规则。"})
+                return self.edit_rules(method,body)
             if view == "publish":
-                if dedicated or method != "POST" or suffix:
+                if dedicated or method != "POST" or suffix not in (None,"/check"):
                     return _json_response(403, {"error": "仅能从项目中心发布"})
+                if suffix == "/check":
+                    return _json_response(200, self.preflight(db,row,json.loads(body).get("mode")))
                 return _json_response(201, self.publish(db, row, json.loads(body)))
             release = None
             if view.startswith("v"):
                 release = db.execute("SELECT * FROM releases WHERE project=? AND version=?", (pid, view[1:])).fetchone()
                 if not release:
                     return _json_response(404, {"error": "版本不存在"})
+                if release["mode"] == "link" and release["storage"] == pid:
+                    return _json_response(409, {"error":"旧版共用库未保存独立流程快照。请核对并重新发布，原有数据保留。"})
             app = json.loads((release or row)["application"])
             if release and suffix == "/package" and method == "POST":
                 from .release import package
                 cfg = json.loads(body)
-                cfg["protected"]=who["team"]
-                cfg["system"]=policy.definitions(self.directory.settings(pid))
+                frozen = json.loads(release["environment"] or "{}")
+                cfg["notes"]=version_notes.notes_text(frozen["notes"]) if frozen.get("notes") else ""
+                cfg["protected"]=frozen.get("protected",who["team"])
+                cfg["system"]=frozen.get("system",policy.definitions(self.directory.settings(pid)))
                 export_store = self.store(row["engine"], release["storage"])
                 docs = source_docs.export(db, pid+"/"+view) if cfg.get("documents") is True else None
-                return 200, "application/zip", package(dict(row), dict(release), export_store, cfg, docs)
+                return 200, "application/zip", package(dict(row,name=frozen.get("name",row["name"])), dict(release), export_store, cfg, docs)
             library = (release or row)["block_library"]
             if suffix == "/library":
                 state = json.loads(library or "{}")
@@ -331,6 +963,8 @@ class ProjectCenter(Host):
                              revision=secrets.token_hex(12))
                 db.execute("UPDATE projects SET block_library=? WHERE id=?", (json.dumps(state,ensure_ascii=False),pid))
                 db.commit()
+                if pid in self.stores:
+                    self.stores[pid].library_files = current["files"] if current else None
                 return _json_response(200, {"revision":state["revision"]})
             if suffix == "/application":
                 if method == "GET":
@@ -351,6 +985,8 @@ class ProjectCenter(Host):
                 db.commit()
                 return _json_response(200, updated)
             store = self.store(row["engine"], release["storage"] if release else pid)
+            if release and release["mode"] == "link":
+                store = store.with_business(self.store(row["engine"],pid).database_url, pid)
             if library and view == "edit" and method == "POST" and suffix == "/api/v1/library/enable":
                 current = json.loads(library).get("current")
                 if current:
@@ -362,42 +998,86 @@ class ProjectCenter(Host):
         location = (self.catalog, pid+"/"+view if release else pid)
         if release and release["connectors"] is not None:
             store = store.pinned_connectors(json.loads(release["connectors"]), location)
-        if release and library:
-            store = store.with_frozen_plugins(json.loads(library)["plugins"])
+        if release and (library or store.library_files):
+            # A linked release shares data, but never the editor's newer action catalog.
+            frozen = json.loads(library or "{}")
+            store = store.with_frozen_plugins(frozen.get("plugins"), frozen.get("current", {}).get("files"))
         if not suffix and method == "GET":
             return workspace(dict(viewer=who["login"],permissions=who["permissions"],team=who["team"],id=pid, name=app.get("name", row["name"]), view=view,
+                                  designHub=view=="edit" and self.bind==HOST and "admin" in who["permissions"],
+                                  toolbarStore=self.read_toolbar() if view=="edit" and self.bind == HOST else None,
+                                  guide=view=="edit" and (ROOT_DIR / "docs/learn.html").is_file(),
                                   blockLibrary=bool(library and json.loads(library).get("current")),
                                   application=app, home=self.home, dedicated=bool(dedicated),
                                   engine=row["engine"], port=row["port"],
                                   mode=release["mode"] if release else "dev"))
+        if suffix and suffix.startswith("/api/v1/backend/"):
+            if view!="edit" or "admin" not in who["permissions"]:
+                return _json_response(403,{"error":"仅搭建管理员可操作后台积木。"})
+            from . import backend_studio
+            try:
+                if suffix.startswith("/api/v1/backend/intelligence/"):
+                    from . import intelligence
+                    return _json_response(200,intelligence.route(store,who,suffix.rsplit("/",1)[-1],method,
+                                          json.loads(body or b"{}"),app.get("designGuide")))
+                return _json_response(200,backend_studio.route(store,who,suffix.removeprefix("/api/v1/backend/"),method,json.loads(body or b"{}")))
+            except ValueError as exc:
+                return _json_response(400,{"error":str(exc)})
         if suffix and suffix.startswith("/api/v1/agent/"):
             if view!="edit" or method!="POST" or "admin" not in who["permissions"]:
                 return _json_response(403,{"error":"仅搭建页管理员可授权。"})
             data=json.loads(body)
+            if isinstance(data,dict) and isinstance(data.get("state"),dict):
+                active=app.get("designGuide",design_book()["default"])
+                if data["state"].get("designGuide",active)!=active:
+                    raise ValueError("项目排版规范已变化，请刷新后重新审核。")
+                data["state"]["designGuide"]=active
+            if suffix=="/api/v1/agent/acceptance":
+                return _json_response(200,acceptance.exercise(data))
+            if suffix.startswith("/api/v1/agent/task-"):
+                return _json_response(200,self.development.dispatch(pid,who["login"],store,suffix.split("/")[-1],data,
+                    app.get("designGuide",design_book()["default"]),app.get("revision",0),self.edit_prompt()))
+            if suffix=="/api/v1/agent/save-site":
+                return _json_response(200,self.save_site(pid,store,who["login"],data))
+            if suffix in ("/api/v1/agent/draft-list","/api/v1/agent/draft-save","/api/v1/agent/draft-drop",
+                          "/api/v1/agent/context","/api/v1/agent/material","/api/v1/agent/template","/api/v1/agent/brief","/api/v1/agent/review","/api/v1/agent/save-batch"):
+                return _json_response(200,assistant.project_edit(store,who["login"],suffix.split("/")[-1],data))
             if suffix=="/api/v1/agent/channels":
                 return _json_response(200,assistant.channels(store))
             if suffix=="/api/v1/agent/source":
                 return _json_response(200,assistant.suggest_source(store,data))
             if suffix=="/api/v1/agent/flow":
                 return _json_response(200,assistant.suggest_flow(store,data))
+            if suffix=="/api/v1/agent/ink-tools":
+                return _json_response(200,assistant.ink_tools(store,data,self.edit_prompt()))
             if suffix=="/api/v1/agent/ask":
-                return _json_response(200,assistant.ask(store,data))
+                return _json_response(200,assistant.ask(store,data,self.edit_prompt()))
             if suffix=="/api/v1/agent/workbuddy":
                 return _json_response(200,assistant.workbuddy(self.agent,pid,who["login"],data))
             return _json_response(200,self.agent.editor(pid,who["login"],suffix.split("/")[-1],data))
+        if suffix=="/api/v1/ai/assist" and method=="POST":
+            request=json.loads(body)
+            if isinstance(request,dict):
+                context=request.get("context")
+                request["context"]=dict(context if isinstance(context,dict) else {},designGuide=app.get("designGuide"))
+                body=json.dumps(request).encode()
         result=self.api(store, view, suffix, method, body, url, release, who, location)
-        if view=="edit" and method=="POST" and suffix=="/api/v1/flows" and result[0]==200:
+        if (view=="edit" and method=="POST" and result[0]==200 and
+                (suffix=="/api/v1/flows" or re.fullmatch(r"/api/v1/flows/[a-f0-9]{20}/schedule",suffix or ""))):
             with ledger.transaction(store) as src, closing(self.connect()) as db, db:
-                if store._fetchone(src,"SELECT flow_id FROM cd_schedules WHERE next_at>0 LIMIT 1"):
+                plans=(json.loads(r["plan"]) for r in store._fetchall(src,"SELECT plan FROM cd_schedules"))
+                if any(p["kind"]!="manual" and not p.get("paused") for p in plans):
                     db.execute("INSERT OR IGNORE INTO timers VALUES(?)",(pid,))
                 else:
                     db.execute("DELETE FROM timers WHERE project=?",(pid,))
         return result
 
     def close(self):
+        self.development.close()
         for pid in list(self.agent.sessions):
             self.agent.drop(pid)
         self.stop_timers.set()
+        community_outbox.close(self)
         self.timers.join()
         for server in self.ports.values():
             server.shutdown()

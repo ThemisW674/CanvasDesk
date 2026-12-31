@@ -13,7 +13,7 @@ from . import ledger, access, flows, policy
 from contextlib import closing
 from . import source_docs
 from .app import CanvasDeskAPI, _json_response
-from .db import ROOT_DIR, EDITOR_ASSETS
+from .db import ROOT_DIR, EDITOR_ASSETS, utc_now_iso
 from .plugins import execute_plugin_action, validate_plugin_python_code
 
 HOST = "127.0.0.1"
@@ -70,15 +70,22 @@ def workspace(context):
     if context["view"] in ("trial", "edit"):
         forms = Path(__file__).with_name("project_center.html").read_text(encoding="utf-8")
         page = page.replace("<!--PROJECT_FORMS-->", forms, 1)
+    modules = ["system.js"]
+    if context["view"] in ("trial", "edit"):
+        modules.extend(["project_health.js","layout_trial.js","movie.js","recorder.js"])
+        if context.get("designHub"):
+            modules.append("design_hub.js")
+            css = Path(__file__).with_name("design_hub.css").read_text("utf-8")
+            page = page.replace("</head>", "<style>"+css+"</style></head>", 1)
+    modules.insert(0, "studio.js")
     if context["view"] != "trial":
-        studio = Path(__file__).with_name("studio.js").read_text("utf-8")
-        studio += "\n"+Path(__file__).with_name("system.js").read_text("utf-8")
         if "admin" in context.get("permissions", []):
-            studio += "\n"+Path(__file__).with_name("source_designer.js").read_text("utf-8")
+            modules.extend(["source_designer.js", "datasets.js"])
+        modules.append("task_board.js")
         if context["view"]=="edit":
-            studio += "\n"+Path(__file__).with_name("agent.js").read_text("utf-8")
-            studio += "\n"+Path(__file__).with_name("flow_designer.js").read_text("utf-8")
-        page = page.replace("/*STUDIO_MODULE*/", studio, 1)
+            modules.extend(["teaching.js","acceptance.js","development.js","ai_entry.js","agent.js", "planner.js", "flow_designer.js", "contracts.js","intelligence.js","backend_studio.js", "project_design.js", "graph_editor.js", "graph_flows.js"])
+    studio = "\n".join(Path(__file__).with_name(name).read_text("utf-8") for name in modules)
+    page = page.replace("/*STUDIO_MODULE*/", studio, 1)
     encoded = json.dumps(context).replace("<", "\\u003c")
     return 200, "text/html; charset=utf-8", page.replace("/*PROJECT_CONTEXT*/null", encoded, 1).encode()
 
@@ -153,16 +160,73 @@ class Host:
         finally:
             self.directory.audit(pid,who["login"],method,target,status)
 
+    def interfaces(self, store, who, method, body, editable):
+        if "admin" not in who["permissions"] or method not in ("GET", "POST") or (method == "POST" and not editable):
+            return _json_response(403, {"error":"请由管理员在搭建页或独立应用中管理接口。"})
+        with store._lock:
+            records = store.list_plugins()
+            actions = flows.installed_services(records)
+            versions = {p["id"]: p["version"] for p in records}
+            with ledger.transaction(store, method == "POST") as db:
+                blocked = store.disabled_interfaces(db)
+                if method == "POST":
+                    req = json.loads(body)
+                    ref, enabled = req.get("action"), req.get("enabled")
+                    if (req.get("confirmed") is not True or type(enabled) is not bool or not isinstance(ref,str)
+                            or ref not in actions or req.get("version") != versions[ref.split("/")[0]]):
+                        return _json_response(400, {"error":"请核对接口及版本后确认。"})
+                    if enabled != (ref in blocked):
+                        return _json_response(409, {"error":"状态已变化，请刷新。"})
+                    key = "_iface_" + hashlib.sha256(ref.encode()).hexdigest()[:48]
+                    now = utc_now_iso()
+                    if enabled:
+                        store._execute(db,"DELETE FROM cd_assets WHERE id=? AND category='interface_off'",(key,))
+                        blocked.remove(ref)
+                    else:
+                        store._execute(db,"INSERT INTO cd_assets (id,category,name,payload_json,updated_at) VALUES (?, 'interface_off', ?, ?, ?)",
+                                       (key, ref[:120], json.dumps(dict(action=ref)), now))
+                        blocked.add(ref)
+                    store._insert_audit(db,now,who["login"],"interface:toggle","/api/v1/interfaces",[ref],
+                                        ("启用" if enabled else "停用")+"接口 "+ref)
+                return _json_response(200, dict(editable=editable, items=[
+                    dict(id=k,name=v,version=versions[k.split("/")[0]],enabled=k not in blocked)
+                    for k,v in actions.items()]))
+
     def api(self, store, view, suffix, method, body, url, release, who, location):
         actor=who["login"]
         if view != "edit":
             store = store.as_runner()
             store.scope_fields=who.get("scopes",{})
+            store.scope_values=who.get("scopeValues",{})
             store.scope_codes=tuple(who.get("portfolios",{}))
             store.blocked=who.get("blocked",set())
         api = CanvasDeskAPI(store)
         if not suffix or not suffix.startswith("/api/v1/"):
             return _json_response(404, {"error": "接口不存在"})
+        if suffix=="/api/v1/services" and method=="GET" and "admin" in who["permissions"]:
+            from . import contracts
+            return _json_response(200,dict(items=contracts.inventory(store,"api")))
+        service=re.fullmatch(r"/api/v1/services/([a-z][a-z0-9_]{0,39})",suffix)
+        if service and method in ("POST","GET"):
+            from . import contracts
+            try:
+                return _json_response(200,contracts.invoke(store,service[1],json.loads(body or b"{}"),who))
+            except (ValueError,TypeError,KeyError,OverflowError) as exc:
+                return _json_response(400,{"error":str(exc) if type(exc) is ValueError else "请检查接口参数。"})
+        if suffix == "/api/v1/interfaces":
+            editable = view == "edit" or hasattr(self, "release")
+            return self.interfaces(store, who, method, body, editable)
+        if suffix == "/api/v1/model-checks":
+            if view != "edit" or "admin" not in who["permissions"] or method not in ("GET", "POST"):
+                return _json_response(403, {"error": "仅搭建页管理员可配置写入校验。"})
+            try:
+                from extensions.model_rules import configure
+                value = configure(store, actor, json.loads(body) if method == "POST" else None)
+                return _json_response(200, value)
+            except ImportError:
+                return _json_response(404, {"error": "项目服务未附带写入校验模块。"})
+            except ValueError as exc:
+                return _json_response(400, {"error": str(exc)})
         if suffix.startswith("/api/v1/source-docs/"):
             if method != "POST" or "admin" not in who["permissions"]:
                 return _json_response(403, {"error":"仅项目管理员可维护接口文档。"})
@@ -174,10 +238,42 @@ class Host:
                 return _json_response(400, {"error":str(exc)})
             return _json_response(200, result)
         if suffix=="/api/v1/flows" or suffix.startswith("/api/v1/flows/"):
-            pages=json.loads(release["pages"]) if release else store.list_pages(snapshots=False)["pages"]
             owner="center"
-            if release and release["mode"]!="link":
+            if release:
                 owner="runtime" if hasattr(self,"release") else "preview"
+            cards=re.fullmatch(r"/api/v1/flows/cards(?:/([a-f0-9]{20}))?",suffix)
+            if cards:
+                if method!="GET" or not {"flow","approve","audit"}.intersection(who["permissions"]):
+                    return _json_response(403,{"error":"没有查看任务的权限。"})
+                from . import operations
+                return _json_response(200,operations.task_board(store,who,owner,release["version"] if release else None,
+                                                               cards_only=True,flow_id=cards[1]))
+            if suffix=="/api/v1/flows/board":
+                if method!="GET" or not {"admin","audit"}.issubset(who["permissions"]):
+                    return _json_response(403,{"error":"仅有审计权限的管理员可查看任务看板。"})
+                from . import operations
+                return _json_response(200,operations.task_board(store,who,owner,release["version"] if release else None))
+            pages=json.loads(release["pages"]) if release else store.list_pages(snapshots=False)["pages"]
+            if suffix=="/api/v1/flows/overview":
+                if "admin" not in who["permissions"] or method not in ("GET","POST"):
+                    return _json_response(403,{"error":"仅管理员可查看运行总览。"})
+                from . import operations
+                local=getattr(self,"timers",None)
+                data=operations.overview(store,who,pages,owner,bool(local and local.is_alive()),
+                                         release["version"] if release else None)
+                if method=="POST":
+                    if owner=="preview":
+                        return _json_response(403,{"error":"发布预览只读。"})
+                    try:
+                        data=operations.acknowledge(store,data,json.loads(body),actor)
+                    except ValueError as exc:
+                        return _json_response(400,{"error":str(exc)})
+                return _json_response(200,data)
+            if suffix=="/api/v1/flows/diagnostics":
+                if method!="GET" or "admin" not in who["permissions"]:
+                    return _json_response(403,{"error":"仅管理员可检查任务。"})
+                local=getattr(self,"timers",None)
+                return _json_response(200,flows.diagnostics(store,who,pages,owner,bool(local and local.is_alive())))
             return flows.route(store,view,suffix,method,body,who,pages,owner)
         if view != "edit" and method == "GET" and suffix == "/api/v1/assets":
             assets = [a for a in store.list_assets() if a["category"] not in EDITOR_ASSETS]
@@ -204,7 +300,8 @@ class Host:
         if special:
             return special
         if suffix == "/api/v1/datasources" and method == "GET":
-            sources = store.list_datasources() + ledger.models(store)
+            from . import contracts
+            sources = store.list_datasources() + ledger.models(store) + contracts.view_sources(store)
             if "admin" not in who["permissions"]:
                 for source in sources:
                     source.pop("config",None)

@@ -8,6 +8,7 @@
 !server/
 !server/*.py
 !server/studio.js
+!server/system.js
 !server/source_designer.js
 !server/login.html
 !extensions/

@@ -7,6 +7,7 @@ import json
 import math
 import re
 import secrets
+import sqlite3
 import zipfile
 from contextlib import contextmanager, nullcontext
 from datetime import date
@@ -27,11 +28,21 @@ def transaction(store, write=False):
                 db.execute("SET LOCAL statement_timeout='45s'")
             yield db
             db.commit()
-        except Exception:
+        except Exception as exc:
             db.rollback()
+            if isinstance(exc, sqlite3.IntegrityError) and str(exc).startswith("写入校验 · "):
+                raise ValueError(str(exc)) from exc
             raise
         finally:
             store._close_if_needed(db)
+
+
+def restore_checks(store, db):
+    if store.engine == "sqlite":
+        row = db.execute("SELECT payload_json FROM cd_assets WHERE id='_model_checks_v1'").fetchone()
+        if row:
+            from extensions.model_rules import install
+            install(db, json.loads(row[0])["rules"])
 
 
 def initialize(store):
@@ -41,6 +52,11 @@ def initialize(store):
         db.execute("""CREATE TABLE IF NOT EXISTS cd_model_rows (
             model TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL,
             PRIMARY KEY(model,id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS cd_contracts (
+            id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,revision INTEGER NOT NULL,spec TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS cd_model_revisions (
+            model TEXT NOT NULL,revision INTEGER NOT NULL,name TEXT NOT NULL,fields TEXT NOT NULL,created TEXT NOT NULL,
+            PRIMARY KEY(model,revision))""")
 
 
 def _scope(store, mid, fields):
@@ -49,7 +65,7 @@ def _scope(store, mid, fields):
     field = getattr(store, "scope_fields", {}).get(mid)
     if not field:
         return "", ()
-    codes = store.scope_codes
+    codes = getattr(store,"scope_values",{}).get(mid,store.scope_codes)
     if not codes or not any(f["key"]==field and f["type"]=="text" for f in fields):
         return " AND 1=0", ()
     expr = f"json_extract(data,'$.{field}')" if store.engine == "sqlite" else f"(data::jsonb ->> '{field}')"
@@ -58,6 +74,17 @@ def _scope(store, mid, fields):
 
 def _writable(store, mid):
     return not {"write:"+mid,"read:"+mid}.intersection(getattr(store,"blocked",()))
+
+
+def restricted(store,mid,action):
+    prefix=action+":"+mid+":"
+    return {s[len(prefix):] for s in getattr(store,"blocked",()) if s.startswith(prefix)}
+
+
+def permitted_fields(store,mid,fields):
+    hidden=restricted(store,mid,"field")
+    locked=restricted(store,mid,"editField")
+    return [dict(f,readOnly=True) if f["key"] in locked else f for f in fields if f["key"] not in hidden]
 
 
 def models(store):
@@ -69,7 +96,7 @@ def models(store):
             if where:
                 m["n"] = store._fetchone(db, "SELECT COUNT(*) AS n FROM cd_model_rows WHERE model=?"+where,
                                          (m["id"], *args))["n"]
-        return [dict(id=m["id"], name=m["name"], kind="model", fields=json.loads(m["fields"]),
+        return [dict(id=m["id"], name=m["name"], kind="model", fields=permitted_fields(store,m["id"],json.loads(m["fields"])),
                      revision=m["revision"], rowCount=m["n"], writable=_writable(store,m["id"])) for m in out]
 
 
@@ -104,6 +131,7 @@ def define(store, req, actor):
             after = {f["key"]: (f["type"], f["required"]) for f in columns}
             if not before.items() <= after.items() or any(f["required"] for f in columns if f["key"] not in before):
                 raise ValueError("已有字段可改显示名和顺序，新增字段需允许为空。")
+            remember(store,db,old)
             if not store._execute(db, "UPDATE cd_models SET name=?,fields=?,revision=revision+1 WHERE id=? AND revision=?",
                                   (name, raw, mid, req.get("revision"))):
                 raise ValueError("模型已更新，请重新打开。")
@@ -112,6 +140,11 @@ def define(store, req, actor):
             return {"id": mid}
         store._insert_audit(db, utc_now_iso(), actor, "model.define", "models", [mid], name)
     return {"id": mid}
+
+
+def remember(store,db,model):
+    store._execute(db,"INSERT INTO cd_model_revisions VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+                   (model["id"],model["revision"],model["name"],model["fields"],utc_now_iso()))
 
 
 def insert_model(store,db,mid,name,columns,actor):
@@ -157,8 +190,14 @@ def write_rows(store, mid, req, actor, connection=None):
         if not _writable(store,mid) or where==" AND 1=0":
             raise ValueError("缺少模型或投组权限。")
 
-        def checked(row):
-            value = typed(fields,row)
+        locked=restricted(store,mid,"field") | restricted(store,mid,"editField")
+        if op=="delete" and locked:
+            raise ValueError("存在受保护的字段，不能删除整行。")
+
+        def checked(row,existing=None):
+            if not isinstance(row,dict) or any(k in row and row[k]!=(existing or {}).get(k) for k in locked):
+                raise ValueError("不能改写受保护的字段。")
+            value = typed(fields,{**{f["key"]:existing.get(f["key"]) for f in fields if existing},**row})
             if field and json.loads(value).get(field) not in args:
                 raise ValueError("记录不在授权投组中，本次修改已撤销。")
             return value
@@ -195,7 +234,13 @@ def write_rows(store, mid, req, actor, connection=None):
                 sql = "DELETE FROM cd_model_rows"
                 if op == "update":
                     sql = "UPDATE cd_model_rows SET data=?, revision=revision+1"
-                    params = (checked(rec["data"]), *params)
+                    current = store._fetchone(db, "SELECT data FROM cd_model_rows WHERE model=? AND id=? AND revision=?"+where, (*params,*args))
+                    if not current:
+                        raise ValueError("记录已变化，本次修改全部撤销。请刷新。")
+                    existing = json.loads(current["data"])
+                    # Preserve fields unknown to this schema revision or private to another role.
+                    value = json.dumps({**existing,**json.loads(checked(rec["data"],existing))},ensure_ascii=False)
+                    params = (value, *params)
                 if not store._execute(db, sql + " WHERE model=? AND id=? AND revision=?"+where, (*params,*args)):
                     raise ValueError("记录已变化，本次修改全部撤销。请刷新。")
         else:
@@ -204,7 +249,13 @@ def write_rows(store, mid, req, actor, connection=None):
     return {"count": len(ids)}
 
 
-def _source(store, db, key):
+def _source(store, db, key, binding=None, event=None):
+    if key.startswith("view_"):
+        from . import contracts
+        return contracts.fusion(store,db,contracts.get(store,db,key,"view"),event)
+    if key.startswith("ds_conn_"):
+        from .datasets import ledger_source
+        return ledger_source(store,db,key,binding,event)
     if key == "ds_projects":
         base = """SELECT 'PRJ'||CAST(id AS TEXT) AS id,row_version AS _version,item_code AS code,
                title AS name,owner_org AS org,budget,actual,metric_rate AS metric,baseline_rate AS baseline,
@@ -218,7 +269,7 @@ def _source(store, db, key):
     if model:
         fields = json.loads(model["fields"])
         parts, columns = [], []
-        for f in fields:
+        for f in permitted_fields(store,key,fields):
             k = f["key"]
             numeric = f["type"] == "number"
             expr = f"json_extract(data,'$.{k}')" if store.engine == "sqlite" else f"(data::jsonb ->> '{k}')"
@@ -226,6 +277,8 @@ def _source(store, db, key):
                 expr = f"CAST({expr} AS DOUBLE PRECISION)"
             parts.append(f'{expr} AS "{k}"')
             columns.append(dict(f, width=135, align="right" if numeric else "left", agg="sum" if numeric else "none"))
+        if not columns:
+            raise ValueError("没有可读取的字段。")
         where, args = _scope(store, key, fields)
         return ("SELECT id,revision AS _version," + ",".join(parts) + " FROM cd_model_rows WHERE model=?"+where,
                 (key,*args), dict(name=model["name"], columns=columns, revision=model["revision"], writable=_writable(store,key)))
@@ -280,11 +333,72 @@ def field_stats(store, key, column):
                 total=stats["sum"], average=stats["avg"], minimum=stats["min"], maximum=stats["max"])
 
 
-def query(store, key, opts, export=None):
+def _rankings(store, db, specs, names, numbers, source, params):
+    # Same source, row permissions and filters as the grid. Never group the page slice.
+    if not isinstance(specs, list) or len(specs) > 8:
+        raise ValueError("每张表最多同时统计 8 种排名。")
+    out = []
+    for spec in specs:
+        if not isinstance(spec, dict) or set(spec) - {"groupBy", "metricField", "agg"}:
+            raise ValueError("排名配置无效。")
+        group, metric, agg = spec.get("groupBy"), spec.get("metricField", ""), spec.get("agg")
+        if (not isinstance(group, str) or group not in names or agg not in ("count", "sum", "avg")
+                or not isinstance(metric, str) or (agg != "count" or metric) and metric not in numbers):
+            raise ValueError("请核对排名的分组字段、数值字段和统计方式。")
+        column = names[group]
+        expr = "COUNT(*)" if agg == "count" else f"{agg}({names[metric]})"
+        sql = (f"SELECT {column} AS bucket, {expr} AS score" + source +
+               f" GROUP BY {column} HAVING {expr} IS NOT NULL ORDER BY 2 DESC, 1 ASC NULLS LAST LIMIT 7")
+        rows = store._fetchall(db, sql, tuple(params))
+        out.append(dict(groupBy=group, metricField=metric, agg=agg,
+                        entries=[[_plain(r["bucket"]), _plain(r["score"])] for r in rows]))
+    return out
+
+
+def _choice_sets(store, db, specs, base, args, names, numbers):
+    """Use the same row scope as the ledger, independent of the current page and active filters."""
+    if not isinstance(specs, list) or len(specs) > 16:
+        raise ValueError("每张表最多请求 16 组不同的候选项。")
+    result = []
+    for spec in specs:
+        keys = spec.get("keys") if isinstance(spec, dict) else None
+        if not (isinstance(keys, list) and 1 <= len(keys) <= 2
+                and all(isinstance(k, str) and k in names for k in keys) and len(set(keys)) == len(keys)):
+            raise ValueError("请检查候选项字段。")
+        if spec.get("bounds"):
+            if len(keys) != 1 or keys[0] not in numbers:
+                raise ValueError("区间需要一个数值字段。")
+            col = names[keys[0]]
+            row = store._fetchall(db, f"SELECT MIN({col}) AS lo, MAX({col}) AS hi FROM ({base}) AS src", args)[0]
+            bounds = [_plain(row["lo"]), _plain(row["hi"])] if row["lo"] is not None else []
+            result.append(dict(keys=keys, bounds=True, values=bounds))
+            continue
+        columns = [names[k] for k in keys]
+        fields = ",".join(f"{col} AS v{i}" for i, col in enumerate(columns))
+        valid = " AND ".join(f"{col} IS NOT NULL AND LENGTH(CAST({col} AS TEXT)) BETWEEN 1 AND 512" for col in columns)
+        order = "1,2" if len(columns) == 2 else "1"
+        rows = store._fetchall(db, f"SELECT DISTINCT {fields} FROM ({base}) AS src WHERE {valid} ORDER BY {order} LIMIT 501", args)
+        values = [[str(row[f"v{i}"]) for i in range(len(columns))] for row in rows[:500]]
+        result.append(dict(keys=keys, values=values, truncated=len(rows) > 500))
+    return result
+
+
+def query(store, key, opts, export=None, *, binding=None, event=None, projection=None):
     with transaction(store) as db:
-        base, args, meta = _source(store, db, key)
+        base, args, meta = _source(store, db, key, binding,event)
+        if export or projection is not None:
+            protected = set(meta.pop("_noExport",[])) | restricted(store,key,"exportField")
+            if "export:"+key in getattr(store,"blocked",()) or "*" in protected:
+                raise ValueError("当前成员没有来源导出权限。")
+            meta["columns"]=[c for c in meta["columns"] if c["key"] not in protected
+                             and (projection is None or c["key"] in projection)]
+            if not meta["columns"]:
+                raise ValueError("没有可输出字段。")
+        meta.pop("_noExport",None)
         cols = meta["columns"]
-        names = {c["key"]: '"'+c["key"]+'"' for c in cols}
+        fields = meta.pop("_mappedKeys",None) or {c["key"]:c["key"] for c in cols}
+        fields = {c["key"]:fields[c["key"]] for c in cols}
+        names = {k:'"'+alias+'"' for k,alias in fields.items()}
         numbers = {c["key"] for c in cols if c["type"] == "number"}
         parts, params = [], list(args)
         searches = opts.get("searches", [])
@@ -294,6 +408,63 @@ def query(store, key, opts, export=None):
             field = search.get("field") if isinstance(search, dict) else None
             if not isinstance(field, str) or (field and field not in names):
                 raise ValueError("搜索字段不可用，请检查连线。")
+            if "pairs" in search:
+                parent, pairs = search.get("parent"), search["pairs"]
+                if not (field and isinstance(parent, str) and parent in names and parent != field
+                        and isinstance(pairs, list) and 1 <= len(pairs) <= 100
+                        and all(isinstance(p, list) and len(p) == 2
+                                and all(isinstance(v, str) and 1 <= len(v) <= 512 for v in p) for p in pairs)):
+                    raise ValueError("请选择有效的上下级路径，最多 100 项。")
+                # Keep the two keys together. Independent IN lists also match unselected cross-pairs.
+                pair = f"({names[parent]} = ? AND {names[field]} = ?)"
+                parts.append("(" + " OR ".join(pair for _ in pairs) + ")")
+                for path in pairs:
+                    for name, value in zip((parent, field), path):
+                        if name in numbers:
+                            value = float(value)
+                            if not math.isfinite(value):
+                                raise ValueError("数值选项无效。")
+                        params.append(value)
+                continue
+            if "values" in search:
+                values = search["values"]
+                if not (field and isinstance(values, list) and 1 <= len(values) <= 100
+                        and all(isinstance(v, str) and len(v) <= 512 for v in values)):
+                    raise ValueError("请检查多选字段，最多选 100 项。")
+                if field in numbers:
+                    values = [float(v) for v in values]
+                    if not all(math.isfinite(v) for v in values):
+                        raise ValueError("数值选项无效。")
+                parts.append(names[field] + " IN (" + ",".join("?" for _ in values) + ")")
+                params.extend(values)
+                continue
+            if "maxValue" in search and "minValue" not in search:
+                raise ValueError("区间缺少下限。")
+            if "minValue" in search:
+                minimum = search["minValue"]
+                if field not in numbers or type(minimum) not in (int, float) or not math.isfinite(minimum):
+                    raise ValueError("滑块需要数值字段和有效下限。")
+                parts.append(names[field] + " >= ?")
+                params.append(minimum)
+                if "maxValue" in search:
+                    maximum = search["maxValue"]
+                    if type(maximum) not in (int, float) or not math.isfinite(maximum) or maximum < minimum:
+                        raise ValueError("数值区间无效。")
+                    parts.append(names[field] + " <= ?")
+                    params.append(maximum)
+                continue
+            if "from" in search or "to" in search:
+                start, end = search.get("from"), search.get("to")
+                try:
+                    valid = (field and field not in numbers and date.fromisoformat(start).isoformat() == start
+                             and date.fromisoformat(end).isoformat() == end and start <= end)
+                except (ValueError, TypeError):
+                    valid = False
+                if not valid:
+                    raise ValueError("请检查日期字段及起止日期。")
+                parts.append(f"SUBSTR(CAST({names[field]} AS TEXT), 1, 10) BETWEEN ? AND ?")
+                params.extend([start, end])
+                continue
             kw = str(search.get("value", "")).strip().lower()
             if kw:
                 targets = [names[field]] if field else names.values()
@@ -305,13 +476,29 @@ def query(store, key, opts, export=None):
                 parts.append(names[k] + "=?")
                 params.append(float(v) if k in numbers else str(v))
         source = " FROM (" + base + ") AS src" + (" WHERE " + " AND ".join(parts) if parts else "")
+        # Counts for the two period buttons share all filters except the period itself.
+        period = opts.get("period")
+        period_counts = None
+        if period is not None:
+            if (not isinstance(period, dict) or not isinstance(period.get("field"), str)
+                    or not any(c["key"] == period["field"] and c["type"] == "date" for c in cols)
+                    or not re.fullmatch(r"[0-9]{4}", str(period.get("year", ""))) or type(period.get("all")) is not bool):
+                raise ValueError("请检查年度筛选字段和年份。")
+            test = f"SUBSTR(CAST({names[period['field']]} AS TEXT), 1, 4)=?"
+            year = str(period["year"])
+            if not export:
+                period_counts = store._fetchone(db, "SELECT COUNT(*) AS n, COUNT(CASE WHEN "+test+
+                                                " THEN 1 END) AS yr"+source, (year, *params))
+            if not period["all"]:
+                source += (" AND " if parts else " WHERE ") + test
+                params.append(year)
         sort = opts.get("sort") or {}
         order = []
         if opts.get("group") in names:
             order.append(names[opts["group"]])
         if sort.get("key") in names:
             order.append(names[sort["key"]] + (" DESC" if sort.get("dir") == "desc" else " ASC"))
-        order.append("seq DESC" if key == "ds_projects" else '"id"' if "id" in names or meta.get("revision") else "1")
+        order.append("_cd_order" if meta.get("kind")=="connector" else "seq DESC" if key == "ds_projects" else '"id"' if "id" in names or meta.get("revision") else "1")
         ordered = source + " ORDER BY " + ",".join(order)
         if export:
             keys = [k for k in opts.get("keys", names) if k in names]
@@ -320,7 +507,7 @@ def query(store, key, opts, export=None):
             labels = {c["key"]: c["label"] for c in cols}
             cur = db.cursor()
             cur.execute(store._ph("SELECT "+",".join(names[k] for k in keys) + ordered), tuple(params))
-            return download(export, [labels[k] for k in keys], ([r[k] for k in keys] for r in cur))
+            return download(export, [labels[k] for k in keys], ([r[fields[k]] for k in keys] for r in cur))
         aggs = ["COUNT(*) AS n"]
         targets = []
         for k, name in names.items():
@@ -340,23 +527,40 @@ def query(store, key, opts, export=None):
             totals[k][mode] = _plain(counts["a"+str(idx)])
         if missing:
             totals[missing]["missing"] = counts["missing_count"]
+        rankings = _rankings(store, db, opts.get("rankings", []), names, numbers, source, params)
         size = min(500, max(1, int(opts.get("size", 50))))
         page = min(max(1, int(opts.get("page", 1))), max(1, math.ceil(counts["n"]/size)))
         offset = (page-1)*size
-        rows = store._fetchall(db, "SELECT *"+ordered+" LIMIT ? OFFSET ?", (*params, size, offset))
+        duplicate_keys = opts.get("duplicateKeys", [])
+        if (not isinstance(duplicate_keys, list) or len(duplicate_keys)>8
+                or any(not isinstance(k,str) or k not in names for k in duplicate_keys)):
+            raise ValueError("重复值检查最多支持 8 个有效字段。")
+        duplicates, extra = {}, []
+        for k in dict.fromkeys(duplicate_keys):
+            # Evaluate before LIMIT. Empty values are handled by their own rule.
+            value = f"LOWER(TRIM(CAST({names[k]} AS TEXT)))"
+            alias = "__cd_dup_"+str(len(extra))
+            extra.append(f",CASE WHEN {value}<>'' THEN COUNT(*) OVER (PARTITION BY {value}) ELSE 0 END AS {alias}")
+            duplicates[k] = []
+        rows = store._fetchall(db, "SELECT *"+"".join(extra)+ordered+" LIMIT ? OFFSET ?", (*params, size, offset))
         clean = []
         for i, r in enumerate(rows):
-            row = {k:_plain(r[k]) for k in names}
+            row = {k:_plain(r[alias]) for k,alias in fields.items()}
             row.update(id=_plain(r.get("id", f"{key}_{offset+i}")), _version=r.get("_version", 1))
             if key == "ds_projects":
                 row["code"] = r["code"]
+            for idx, k in enumerate(duplicates):
+                if r["__cd_dup_"+str(idx)]>1:
+                    duplicates[k].append(row["id"])
             clean.append(row)
         facets = {}
         for k in set(opts.get("facets", [])) & names.keys():
             facets[k] = [str(r["val"]) for r in store._fetchall(db,
                 f"SELECT DISTINCT {names[k]} AS val FROM ({base}) AS src WHERE {names[k]} IS NOT NULL ORDER BY 1 LIMIT 500", args)]
         return dict(meta, id=key, engine=store.engine, defaultPinned={cols[0]["key"]:"left"}, sqlPreview="服务端分页",
-                    rows=clean, total=counts["n"], page=page, size=size, totals=totals, facets=facets)
+                    rows=clean, total=counts["n"], page=page, size=size, totals=totals, facets=facets, rankings=rankings,
+                    duplicates=duplicates, periodCounts=period_counts,
+                    choiceSets=_choice_sets(store, db, opts.get("choiceSets", []), base, args, names, numbers))
 
 
 def download(fmt, labels, rows):

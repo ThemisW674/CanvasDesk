@@ -109,6 +109,66 @@
         {"label": "快速记录", "icon": "page", "group": ""},
         {"label": "效率分析", "icon": "chart", "group": ""}
       ]
+    },
+    {
+      "name": "行旅手记 · 图文博客", "layout": "article", "theme": "paper", "density": "loose",
+      "palette": {"sidebarBg": "#EDF4EC", "canvasBg": "#F2F6F1", "surfaceBg": "#FFFFFF", "accentColor": "#246447"},
+      "menu": [
+        {"label": "文章", "icon": "guide", "group": ""},
+        {"label": "清晨的菜场", "icon": "page", "group": ""},
+        {"label": "沿河散步", "icon": "clock", "group": ""},
+        {"label": "关于", "icon": "home", "group": ""}
+      ]
+    },
+    {
+      "name": "墨蓝 · 技术专栏", "layout": "article", "theme": "graphite", "density": "normal",
+      "palette": {"sidebarBg": "#142236", "canvasBg": "#101B2A", "surfaceBg": "#1B2B40", "accentColor": "#83CCFF"},
+      "menu": [
+        {"label": "最新文章", "icon": "guide", "group": ""},
+        {"label": "专栏", "icon": "page", "group": ""},
+        {"label": "归档", "icon": "clock", "group": ""},
+        {"label": "作者", "icon": "home", "group": ""}
+      ]
+    },
+    {
+      "name": "青矩 · 设计工作室", "layout": "top", "theme": "pine", "density": "loose",
+      "palette": {"sidebarBg": "#FFFFFF", "canvasBg": "#EDF4F2", "surfaceBg": "#FFFFFF", "accentColor": "#08645B"},
+      "menu": [
+        {"label": "首页", "icon": "home", "group": ""},
+        {"label": "产品与服务", "icon": "grid", "group": ""},
+        {"label": "案例", "icon": "page", "group": ""},
+        {"label": "联系我们", "icon": "home", "group": ""}
+      ]
+    },
+    {
+      "name": "澄海 · 企业官网", "layout": "top", "theme": "classic_blue", "density": "normal",
+      "palette": {"sidebarBg": "#FFFFFF", "canvasBg": "#F1F5FC", "surfaceBg": "#FFFFFF", "accentColor": "#1F4FAC"},
+      "menu": [
+        {"label": "首页", "icon": "home", "group": ""},
+        {"label": "业务介绍", "icon": "grid", "group": ""},
+        {"label": "客户案例", "icon": "page", "group": ""},
+        {"label": "联系我们", "icon": "home", "group": ""}
+      ]
+    },
+    {
+      "name": "柿红 · 产品发布", "layout": "top", "theme": "minimal", "density": "loose",
+      "palette": {"sidebarBg": "#FFFAF8", "canvasBg": "#FFF3EC", "surfaceBg": "#FFFEFA", "accentColor": "#AA381C"},
+      "menu": [
+        {"label": "产品", "icon": "home", "group": ""},
+        {"label": "功能", "icon": "grid", "group": ""},
+        {"label": "版本", "icon": "page", "group": ""},
+        {"label": "预约体验", "icon": "home", "group": ""}
+      ]
+    },
+    {
+      "name": "深空 · 作品集", "layout": "top", "theme": "midnight_liquid", "density": "loose",
+      "palette": {"sidebarBg": "#0D121C", "canvasBg": "#090E19", "surfaceBg": "#161D2C", "accentColor": "#B5CFFF"},
+      "menu": [
+        {"label": "精选作品", "icon": "home", "group": ""},
+        {"label": "项目索引", "icon": "grid", "group": ""},
+        {"label": "工作室", "icon": "page", "group": ""},
+        {"label": "联系", "icon": "home", "group": ""}
+      ]
     }
   ]
 }

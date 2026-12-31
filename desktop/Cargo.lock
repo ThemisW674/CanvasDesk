@@ -347,9 +347,10 @@ dependencies = [
 
 [[package]]
 name = "canvasdesk"
-version = "0.8.1"
+version = "0.9.44"
 dependencies = [
  "cc",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",

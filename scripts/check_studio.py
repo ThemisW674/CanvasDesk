@@ -35,6 +35,1268 @@ class StudioTest(unittest.TestCase):
         self.edit=self.base+"edit/api/v1/"
         self.run=self.base+"run/api/v1/"
 
+    def test_graph_layout(self):
+        self.setup_project()
+        url=self.edit+"backend/graph-layout"
+        before=self.call(self.edit+"pages")
+        self.assertEqual(self.call(url),dict(layout=None,version=0))
+        layout=dict(pan=[-45,60],zoom=.86,positions={"page:sample":[320,81]},focus="page:sample",expanded=["page:sample"])
+        change=dict(confirmed=True,layout=layout,version=0)
+        self.call(self.run+"backend/graph-layout",change,403)
+        self.call(url,dict(change,confirmed=False),400)
+        self.call(url,dict(change,layout=dict(layout,links=[])),400)
+        self.assertEqual(self.call(url,change)["version"],1)
+        self.assertEqual(self.call(url),dict(layout=layout,version=1))
+        self.call(url,change,400)
+        self.assertEqual(before,self.call(self.edit+"pages"))
+        store=self.center.stores[self.pid]
+        from server.backend_studio import graph_layout
+        self.assertIsNone(graph_layout(store,"other")["layout"])
+        self.assertEqual(store.list_assets("graph_layout"),[])
+        with self.assertRaises(ValueError):
+            store.save_asset("abc","graph_layout","布局","",{})
+
+    def test_project_directory(self):
+        menu=[dict(id="stale"),dict(id="charts",group="统计",label="报表"),
+              dict(id="draft",hidden=True)]
+        pages={k:dict(id=k,name=k,blocks=[],plugins={}) for k in ("draft","charts","extra")}
+        pages["charts"]["subtitle"]="private"
+        p=self.call("/projects",dict(name="目录",engine="sqlite",pages=pages,
+                    application=dict(home="charts",menu=menu)),201)
+        pid=p["id"]
+        base="/p/"+pid+"/"
+        path=base+"edit/directory"
+        self.center.stores.pop(pid)
+        self.assertNotIn("charts",json.dumps(self.call("/projects")))
+        result=self.call(path)
+        self.assertNotIn(pid,self.center.stores)
+        self.assertNotIn("private",json.dumps(result))
+        self.assertEqual([r["id"] for r in result["pages"]],["charts","draft","extra"])
+        self.assertEqual(result["pages"][0],dict(id="charts",name="charts",label="报表",
+            home=True,group="统计",hidden=False,blocks=0,links=0,effectiveLinks=0))
+        self.assertTrue(result["pages"][1]["hidden"])
+        self.call(path,{},403)
+        self.call(base+"run/directory",status=403)
+        self.call(base+"v1/directory",status=403)
+        db=self.center.root/(pid+".db")
+        db.rename(db.with_suffix(".offline"))
+        self.call(path,status=400)
+        self.call(base+"edit/health",status=400)
+        self.assertFalse(db.exists())
+
+    def test_project_health(self):
+        from server import ledger
+        self.setup_project()
+        path=self.base+"edit/health"
+        self.assertEqual(self.call(path)["flows"],[])
+        self.assertEqual(self.call(path)["issues"],[])
+        self.call(path,{},403)
+        self.call(self.base+"run/health",status=403)
+        self.call(self.base+"v1/health",status=403)
+        bad=self.flow([dict(type="formula",expr="1/[amount]",key="rate")])
+        result=self.call(self.run+"flows/"+bad+"/run",
+                         dict(revision=1,confirmed=True,input={"amount":0,"extra":"private-payload"}))
+        self.assertEqual(result["state"],"failed")
+        fid=self.flow([dict(type="log")],schedule=dict(kind="interval",seconds=86400))
+        self.call(self.edit+"pages/tools",dict(schema=dict(id="tools",name="管理页",systemPage="runs",blocks=[
+            dict(id="table",type="fin-grid",config=dict(dataSourceId="md_missing")),
+            dict(id="bar",type="toolbar",config=dict(controls=[dict(action="flow:missing")]))])))
+        other=self.call("/projects",dict(name="另一个项目",engine="sqlite"),201)["id"]
+        self.center.directory.audit(other,"private-actor","GET","private-target",502)
+        self.center.directory.audit(self.pid,"private-actor","GET","private-target",409)
+        self.center.stores.pop(self.pid)
+        source=self.center.root/(self.pid+".db")
+        before=source.read_bytes()
+        report=self.call(path)
+        self.assertEqual(source.read_bytes(),before)
+        self.assertNotIn(self.pid,self.center.stores)
+        self.assertEqual({i["reason"] for i in report["issues"]},{"model","flow"})
+        self.assertEqual(report["templates"],[dict(page="tools",name="管理页",kind="runs")])
+        self.assertEqual(report["scheduled"],1)
+        self.assertTrue(report["registered"] and report["scheduler"])
+        self.assertEqual(report["history"][0]["node"],"formula")
+        self.assertTrue(report["history"][0]["zeroDivision"])
+        self.assertEqual(report["history"][0]["step"],1)
+        self.assertEqual(report["history"][0]["id"],result["id"])
+        self.assertIn(409,[item["status"] for item in report["events"]])
+        self.assertNotIn(502,[item["status"] for item in report["events"]])
+        self.assertNotIn("private-",json.dumps(report))
+        self.assertNotIn("amount",json.dumps(report))
+        with self.center.lock:
+            store=self.center.store("sqlite",self.pid)
+            with ledger.transaction(store,True) as db:
+                db.execute("UPDATE cd_schedules SET next_at=1 WHERE flow_id=?",(fid,))
+                db.execute("UPDATE cd_runs SET state='running'")
+                db.execute("INSERT INTO cd_active VALUES(?,?,1)",(bad,result["id"]))
+            report=self.call(path)
+            self.assertTrue({"heartbeat","late"}<={i["reason"] for i in report["issues"]})
+            self.assertEqual(report["history"][0]["state"],"running")
+
+    def test_motion_defaults_and_recipes(self):
+        self.setup_project()
+        button={"hover":"spring-lift","success":"check"}
+        defaults=dict(button=button,table={"change":"row-flash"},metric={"change":"roll"})
+        url=self.base+"edit/application"
+        app=dict(self.call(url),motionDefaults=defaults)
+        put=lambda path,data:self.center.route(None,"PUT",path,json.dumps(data).encode())
+        self.assertEqual(put(self.base+"run/application",app)[0],403)
+        self.assertEqual(put(url,app)[0],200)
+        self.assertEqual(self.call(self.base+"run/application")["motionDefaults"],defaults)
+        with self.assertRaises(ProjectError):
+            put(url,app)
+        for invalid in [dict(button={"hover":["a","b"]}),dict(table=button),dict(script="x"),None]:
+            with self.assertRaises(ProjectError):
+                put(url,dict(self.call(url),motionDefaults=invalid))
+        recipe=dict(id="tpl_motion",name="测试反馈",category="motion_recipe",payload=dict(kind="button",feedback=button))
+        self.call(self.edit+"assets",recipe)
+        self.assertTrue(any(a["id"]==recipe["id"] for a in self.call(self.edit+"assets")["assets"]))
+        self.assertFalse(any(a["id"]==recipe["id"] for a in self.call(self.run+"assets")["assets"]))
+        for extra in ({"action":"delete"},{"feedback":{"press":True}},{"kind":"table"}):
+            self.call(self.edit+"assets",dict(recipe,payload={**recipe["payload"],**extra}),400)
+
+    def test_design_guides(self):
+        from server import agent,ai_gateway
+        self.setup_project()
+        url=self.base+"edit/application"
+        def choose(key):
+            app=dict(self.call(url),designGuide=key)
+            return self.center.route(None,"PUT",url,json.dumps(app).encode())[0]
+        for key in ("unknown",None,["carbon","apple"],{"prompt":"other"}):
+            with self.assertRaises(ProjectError):
+                choose(key)
+        state=dict(page="lab",revision="r1",blocks=[])
+        data=dict(state=state,prompt="设计工具栏",mode="question",provider="cli",confirmed=True)
+        book=ai_gateway.design_book()
+        self.assertEqual(len(book["profiles"]),3)
+        self.assertEqual(len(book["rules"]),10)
+        self.assertEqual(agent.public_state(state)["designGuide"],book["default"])
+        with patch("server.assistant.reply",return_value="ok") as model:
+            for key,spec in book["profiles"].items():
+                self.assertEqual(choose(key),200)
+                self.assertEqual(self.call(self.base+"run/application")["designGuide"],key)
+                for provider in ("cli","api"):
+                    self.call(self.edit+"agent/ask",dict(data,provider=provider))
+                    messages=model.call_args.args[2]
+                    system=messages[0]["content"]
+                    catalog=json.loads(messages[1]["content"])["catalog"]
+                    self.assertEqual(catalog["designGuide"]["id"],key)
+                    for text in [spec["name"],spec["position"],*book["rules"]]:
+                        self.assertIn(text,system)
+                    for other,g in book["profiles"].items():
+                        if other!=key:
+                            self.assertNotIn(g["name"],system)
+            with self.assertRaisesRegex(ValueError,"排版规范已变化"):
+                self.call(self.edit+"agent/ask",dict(data,state=dict(state,designGuide="apple")))
+            model.return_value=json.dumps(dict(answer="ok",changes=[dict(op="rename_page",title="✨ 首页")]))
+            with self.assertRaisesRegex(ValueError,"排版规范"):
+                self.call(self.edit+"agent/ask",dict(data,mode="proposal"))
+        with patch("server.ai_gateway.call_chat_completion") as mock:
+            mock.return_value=dict(content="function render(ctx){}",model="test",latencyMs=0)
+            cfg=dict(baseUrl="https://example.invalid",model="test")
+            result=ai_gateway.run_ai_assist(cfg,"block_code","示例",{"designGuide":"fluent"})
+            self.assertTrue(result["ok"])
+            self.assertIn("Microsoft Fluent 2",mock.call_args.kwargs["messages"][0]["content"])
+            mock.return_value["content"]="function render(ctx){ctx.root.textContent='✨'}"
+            self.assertFalse(ai_gateway.run_ai_assist(cfg,"block_code","示例")["ok"])
+
+    def test_layout_proposals(self):
+        from server import agent
+        from server.db import valid_feedback
+        self.setup_project()
+        self.assertTrue(valid_feedback("block", {"scroll":"zoom"}))
+        self.assertFalse(valid_feedback("button", {"scroll":"zoom"}))
+        self.assertFalse(valid_feedback("block", {"scroll":"script"}))
+        state=dict(page="lab",revision="r1",blocks=[],layouts=["scene","faq","private"],charts=["drawdown"])
+        request=dict(state=state,prompt="添加雾林和手风琴",provider="cli",mode="proposal",confirmed=True)
+        scene=dict(op="add_scene",id="hills",title="春山",palette="pine",far=[25]*9,mid=[50]*9,near=[75]*9)
+        ops=[scene,dict(op="add_layout",id="questions",title="答疑",layout="faq")]
+        with patch("server.assistant.reply") as reply:
+            reply.return_value=json.dumps(dict(changes=ops,answer="建议"))
+            self.assertEqual(self.call(self.edit+"agent/ask",request)["changes"],ops)
+            self.assertNotIn("private",str(reply.call_args.args[2]))
+        agent.validate([dict(op="set_chart",id="chart",chart="drawdown")],state)
+        for bad in [dict(scene,far=[1]*9),dict(scene,mid=[42]*8),dict(scene,near=["50"]*9),
+                    dict(scene,palette="invalid"),dict(ops[1],layout="bogus"),dict(ops[1],layout="story"),
+                    dict(op="set_chart",id="chart",chart="candles")]:
+            with self.assertRaises(ValueError):
+                agent.validate([bad],state)
+
+    def test_public_numeric_comparison(self):
+        from server import plugins
+        pack=json.loads((Path(__file__).resolve().parents[1]/"extensions/core-universal-analytics.cdblock.json").read_text())
+        code=next(item["code"] for item in pack["backend"]["actions"] if item["id"]=="compare_values")
+        def compare(actual,reference,tolerance):
+            return plugins.execute_plugin_action(code=code,store=None,payload=dict(
+                actual=actual,reference=reference,tolerance=tolerance))
+        self.assertEqual(compare("12.1","12.0","0.1")["result"],dict(difference=0.1,withinTolerance=True))
+        self.assertFalse(compare(2,4,1)["result"]["withinTolerance"])
+        for value in ["NaN","Infinity",None]:
+            self.assertFalse(compare(value,1,0)["ok"])
+        self.assertFalse(compare(1,1,-1)["ok"])
+
+    def test_motion_suggestions(self):
+        self.setup_project()
+        state=dict(page="lab",revision="r3",motionLibrary=True,blocks=[dict(id="bar",type="toolbar",
+                   controls=[dict(id="ok",kind="button",hint="private",action="private")])])
+        req=dict(state=state,prompt="建议动效",provider="cli",mode="proposal",confirmed=True)
+        item=dict(op="set_motion",id="bar",part="ok",recipe="crisp")
+        with patch("server.assistant.reply") as reply:
+            def suggest(changes):
+                reply.return_value=json.dumps(dict(changes=changes,answer="建议"))
+                return self.call(self.edit+"agent/ask",req)
+            self.assertEqual(suggest([item])["changes"],[item])
+            self.assertNotIn("private",str(reply.call_args.args[2]))
+            for changes in ([item,item],[dict(item,part="unknown")],[dict(item,action="delete")],
+                            [dict(item,recipe="custom")],[dict(item,id="other")]):
+                with self.assertRaises(ValueError):
+                    suggest(changes)
+            state["motionLibrary"]=False
+            with self.assertRaises(ValueError):
+                suggest([item])
+
+    def test_blank_project_and_dependency_counts(self):
+        self.setup_project()
+        page=self.call(self.edit+"pages")["pages"]["workspace_home"]
+        self.assertEqual(page["blocks"],[])
+        item,=self.call(self.base+"edit/directory")["pages"]
+        self.assertTrue(item["home"])
+        self.assertEqual((item["name"],item["effectiveLinks"]),("首页",0))
+        page.update(blocks=[
+            dict(id="grid",type="fin-grid",config={}),dict(id="other",type="fin-grid",config={}),
+            dict(id="card",type="kpi-group",config=dict(targetTableId="grid")),
+            dict(id="tools",type="toolbar",config=dict(controls=[
+                dict(id="find",targetTableId="all",exceptTables=["other"]),
+                dict(id="go",targetTableId="grid"),dict(id="off",targetTableId="grid",unbound=True)]))],
+            links=[dict(fromBlockId="grid",toBlockId="card"),dict(fromBlockId="tools",toBlockId="grid",controlId="find")])
+        self.call(self.edit+"pages/workspace_home",dict(schema=page,expectedVersion=1))
+        item,=self.call(self.base+"edit/directory")["pages"]
+        self.assertEqual((item["links"],item["effectiveLinks"]),(2,3))
+
+    def test_direct_design_properties(self):
+        from server import agent
+        slot=dict(property="partDisplay",part="text1",value="show")
+        raw=dict(page="home",revision="revision",shareProperties=True,blocks=[
+            dict(id="note",type="template-html",properties=[slot]),dict(id="grid",type="fin-grid")])
+        hide=dict(op="set_property",id="note",part="text1",property="partDisplay",value="hide")
+        resize=dict(hide,id="grid",part="self",property="blockHeight",value=520)
+        agent.validate([hide,resize,dict(resize,property="heightMode",value="content")],agent.public_state(raw))
+        for op,state in [(hide,dict(raw,shareProperties=False)),(dict(hide,part="text2"),raw),
+                         (dict(resize,value=1000),raw),(dict(resize,property="spaceRight",value=-1),raw)]:
+            with self.assertRaises(ValueError):
+                agent.validate([op],agent.public_state(state))
+
+    def test_part_presets_across_projects(self):
+        self.setup_project()
+        api="/part-presets"
+        self.assertIsNone(self.call(api)["presets"])
+        preset=dict(name="合计",style={"color":"#005e55","size":24,"weight":700,"x":2})
+        first=dict(revision="",presets=[preset])
+        rev=self.call(api,first)["revision"]
+        self.setup_project()
+        self.assertEqual(self.call(api)["presets"],[preset])
+        self.call(api,first,409)
+        for invalid in ([dict(preset,source="other")],[dict(preset,style={"html":"x"})],[preset,preset],
+                        [dict(preset,name=" ")],[dict(preset,style={"color":"inherit"})],[dict(preset,style={})]):
+            with self.assertRaises(ProjectError):
+                self.call(api,dict(revision=rev,presets=invalid))
+        self.assertEqual(self.call(api)["presets"],[preset])
+        self.call(api,dict(revision=rev,presets=[]))
+        self.assertEqual(self.call(api)["presets"],[])
+        file=self.center.root/"part-presets.json"
+        file.write_text("incomplete")
+        self.assertIn("error",self.call(api))
+        with self.assertRaises(ProjectError):
+            self.call(api,first)
+        self.assertEqual(file.read_text(),"incomplete")
+
+    def test_part_style_contract(self):
+        from server import agent, development
+        slot=dict(property="partStyle",part="value_total",value={"weight":600},label="合计 · 数值")
+        card=dict(id="summary",type="kpi-group",properties=[slot,dict(slot,part="name_total",value={})])
+        raw=dict(page="home",shareProperties=True,appearanceOnly=True,blocks=[card],revision="r")
+        state=agent.public_state(raw)
+        self.assertEqual(state["blocks"][0]["properties"],card["properties"])
+        self.assertEqual(development.compact(state)["blocks"][0]["values"]["partStyle"]["value_total"]["value"],slot["value"])
+        op=dict(op="set_property",id="summary",property="partStyle",part="value_total",
+                value=dict(size=24,weight=700,color="#156b68",x=4))
+        for value in (op["value"],dict(size="inherit"),"inherit"):
+            agent.validate([dict(op,value=value)],state)
+        for value in ({},None,[],dict(size=True),dict(x=99),dict(weight=123),dict(color="red"),dict(font="url(a)"),
+                      dict(css="x"),dict(size=15,html="x"),{"__proto__":"inherit"},dict(color="#abcdef\n")):
+            with self.assertRaises(ValueError):
+                agent.validate([dict(op,value=value)],state)
+        for proposal,s in [(dict(op,part="value_missing"),state),(op,dict(state,shareProperties=False)),
+                           (op,dict(state,blocks=[dict(card,locked=True)])),
+                           (dict(op,property="title",part="self"),dict(state,appearanceOnly=False))]:
+            with self.assertRaises(ValueError):
+                agent.validate([proposal],s)
+        for source in (dict(raw,shareProperties=False),
+                       dict(raw,blocks=[dict(card,properties=[dict(slot,value={"private":"secret"})])])):
+            self.assertEqual(agent.public_state(source)["blocks"][0]["properties"],[])
+
+        measurement=dict(operation=0,page="home",id="summary",device="desktop",visible=True,size=24,oldSize=11.5)
+        report=agent.public_check(dict(refined=[dict(measurement,raw="private"),dict(measurement,id="unknown"),
+                                                 dict(measurement,operation=9),dict(measurement,device="fake")],
+                                       issues=[dict(measurement,code="partOverlap",text="private")]),state,[op])
+        self.assertEqual(report["refined"],[measurement])
+        self.assertEqual(report["issues"],[dict(page="home",id="summary",device="desktop",operation=0,code="partOverlap")])
+
+    def test_control_property_scope(self):
+        from server import agent
+        toolbar=dict(id="tools",type="toolbar",grouped=True,properties=[
+            dict(property="controlPreset",part="choice",value="button"),
+            dict(property="groupView",part="self",value="inline")])
+        raw=dict(page="workspace_home",revision="revision",blocks=[toolbar],shareProperties=True)
+        preset=dict(op="set_property",id="tools",part="choice",property="controlPreset",value="multi")
+        group=dict(preset,part="self",property="groupView",value="drawer")
+        agent.validate([preset,group],agent.public_state(raw))
+        for bad,scope in [(dict(preset,value="script"),raw),(dict(preset,part="unknown"),raw),
+                          (preset,dict(raw,appearanceOnly=True)),(preset,dict(raw,shareProperties=False)),
+                          (group,dict(raw,selection=["tools"]))]:
+            with self.assertRaises(ValueError):
+                agent.validate([bad],agent.public_state(scope))
+
+    def test_shared_block_properties(self):
+        from server import agent
+        self.setup_project()
+        path=self.edit+"agent/"
+        block=dict(id="copy",type="template-html",config=dict(html="never-send"),properties=[
+            dict(property="text",part="text1",value="初稿",html="never-send"),
+            dict(property="text",part="text2",value="token=never-send"),
+            dict(property="text",part="text3",value="https://never-send.invalid")])
+        grid=dict(id="grid",type="fin-grid",paint={"head":{"bg":"#234567","secret":"never-send"}},
+                  properties=[dict(property="fieldVisible",part="item",value="show",locked=True),
+                              dict(property="fieldWidth",part="item",value=88)])
+        raw=dict(page="workspace_home",revision="revision",blocks=[block,grid])
+        update=dict(op="set_property",id="copy",part="text1",property="text",value="正文")
+        self.assertNotIn("初稿",json.dumps(agent.public_state(raw),ensure_ascii=False))
+        with self.assertRaises(ValueError):
+            self.call(path+"review",dict(state=raw,changes=[update]))
+        raw["shareProperties"]=True
+        layout=dict(op="add_layout",layout="hero",id="intro",title="介绍")
+        proposed=dict(update,id="intro_1")
+        agent.validate([layout,proposed],dict(raw,layouts=["hero"]))
+        for invalid in [dict(proposed,id="intro_2"),dict(proposed,property="density",part="self",value="standard")]:
+            with self.assertRaises(ValueError):
+                agent.validate([layout,invalid],dict(raw,layouts=["hero"]))
+        safe=agent.public_state(raw)
+        self.assertNotIn("never-send",json.dumps(safe))
+        self.assertEqual(safe["blocks"][1]["paint"],{"head":{"bg":"#234567"}})
+        card=dict(id="summary",type="kpi-group",properties=[
+            dict(property="cardMetric",part="num",value="count",choices=["count","total_fees","mean_fees"])])
+        metric=dict(op="set_property",id="summary",part="num",property="cardMetric",value="mean_fees")
+        scope=agent.public_state(dict(raw,blocks=[card]))
+        agent.validate([metric],scope)
+        for proposal in (dict(metric,value="total_missing"),dict(metric,part="none")):
+            with self.assertRaises(ValueError):
+                agent.validate([proposal],scope)
+        with self.assertRaises(ValueError):
+            agent.validate([metric],agent.public_state(dict(raw,shareProperties=False,blocks=[card])))
+        self.assertEqual(len(safe["blocks"][0]["properties"]),1)
+        self.call(path+"review",dict(state=raw,changes=[update]))
+        for invalid in [dict(update,property="html"),dict(update,value="{{field}}"),dict(update,value="<div>"),
+                        dict(update,part="text9"),dict(update,part="__proto__"),dict(update,value=True),
+                        dict(update,id="grid",property="fieldVisible",part="item",value="hide")]:
+            with self.assertRaises(ValueError):
+                self.call(path+"review",dict(state=raw,changes=[invalid]))
+        for scope in (dict(appearanceOnly=True),dict(selection=["grid"])):
+            with self.assertRaises(ValueError):
+                self.call(path+"review",dict(state=dict(raw,**scope),changes=[update]))
+        w=dict(update,id="grid",part="item",property="fieldWidth",value=204)
+        self.call(path+"review",dict(state=dict(raw,appearanceOnly=True),changes=[w]))
+        with self.assertRaises(ValueError):
+            self.call(path+"review",dict(state=raw,changes=[dict(w,value=421)]))
+        with patch("server.assistant.reply",return_value=json.dumps(dict(answer="ok",changes=[update]))) as reply:
+            resp=self.call(path+"ask",dict(provider="cli",mode="proposal",prompt="修改正文",state=raw,confirmed=True))
+            self.assertEqual(resp["changes"],[update])
+            context=json.loads(reply.call_args.args[2][1]["content"])
+            self.assertEqual(context["catalog"]["properties"],agent.property_spec())
+            self.assertNotIn("never-send",json.dumps(context))
+        auth=self.call(path+"start",dict(mode="propose",state=raw,confirmed=True))
+        login=json.loads(Path(auth["config"]["args"][-1]).read_text())
+        with self.assertRaises(ValueError):
+            self.call(path+"sync",dict(tab=auth["tab"],state=dict(raw,shareProperties=False)))
+        self.assertEqual(self.call("/_agent",dict(login,name="canvas_propose",arguments=dict(
+            revision="revision",changes=[update])))["status"],"pending")
+        self.call(path+"stop",dict(tab=auth["tab"]))
+
+    def test_recovery_is_private_versioned_and_review_only(self):
+        from server import assistant
+        self.setup_project()
+        path=self.edit+"agent/"
+        for action in ("draft-list","draft-save","draft-drop"):
+            self.call(self.run+"agent/"+action,{},403)
+        self.assertEqual(self.call(path+"draft-list",{})["drafts"],[])
+        data=dict(versions={"workspace_home":1},state=dict(page="workspace_home",revision="r",
+                  blocks=[],shareBrief=True,brief=dict(goal="not-in-draft")),
+                  changes=[dict(op="rename_page",title="看板")])
+        with self.assertRaises(ValueError):
+            self.call(path+"draft-save",data)
+        key=self.call(path+"draft-save",dict(data,confirmed=True))["id"]
+        self.assertEqual(self.call(self.edit+"pages")["pages"]["workspace_home"]["name"],"首页")
+        store=self.center.stores[self.pid]
+        self.assertEqual(assistant.project_edit(store,"other","draft-list",{})["drafts"],[])
+        assistant.project_edit(store,"other","draft-drop",dict(id=key,confirmed=True))
+        saved,=self.call(path+"draft-list",{})["drafts"]
+        self.assertNotIn("not-in-draft",json.dumps(saved))
+        self.assertEqual(saved["changed"],[])
+        self.call(self.edit+"pages/workspace_home",dict(schema=dict(id="workspace_home",name="新首页",blocks=[]),expectedVersion=1))
+        updated,=self.call(path+"draft-list",{})["drafts"]
+        self.assertEqual(updated["changed"],["workspace_home"])
+        with self.assertRaises(ValueError):
+            self.call(path+"draft-save",dict(data,confirmed=True))
+        self.call(path+"draft-drop",dict(id=key,confirmed=True))
+        self.assertEqual(self.call(path+"draft-list",{})["drafts"],[])
+
+
+    def test_layout_access(self):
+        from server.agent import public_state,validate,TOOLS
+        self.assertIn("canvas_measure",{t["name"] for t in TOOLS})
+        blocks=[dict(id="grid",type="fin-grid"),dict(id="notes",type="template-html")]
+        data=dict(width=700,records=["secret"],blocks=[dict(id="grid",height=360,clipped=True,
+            gapBelow=30,parts=[dict(part="text1",x=12,text="secret")]),dict(id="notes"),dict(id="foreign")])
+        raw=dict(page="home",revision="v1",blocks=blocks,measurement=dict(editor=data,phone=data,custom=data))
+        state=public_state(raw)
+        self.assertEqual(state["measurement"]["phone"],dict(width=700,blocks=[
+            dict(id="grid",height=360,visible=False,clipped=True,gapBelow=30),dict(id="notes",visible=False)]))
+        scoped=public_state(dict(raw,selection=["grid"]))
+        self.assertEqual(scoped["measurement"]["editor"]["blocks"],[dict(id="grid",height=360,visible=False,clipped=True)])
+        edges=dict(op="canvas_insets",id="page",left=0,right=22,top=12,bottom=36)
+        place=dict(op="place_block",id="grid",x=8,y=24,width=4)
+        free=dict(raw,canvasInsets=edges,blocks=[dict(blocks[0],placement={**place,"note":"private"})])
+        target=public_state(free)
+        self.assertEqual(target["blocks"][0]["placement"],dict(x=8,y=24,width=4))
+        self.assertNotIn("id",target["canvasInsets"])
+        self.assertNotIn("canvasInsets",public_state(dict(free,selection=["grid"])))
+        validate([edges,place],target)
+        for op in (dict(place,width=5),dict(place,y=-1),dict(place,x=True),dict(edges,top=9000),dict(edges,id="grid")):
+            with self.assertRaises(ValueError):validate([op],target)
+        for op,scope in ((place,state),(edges,scoped),(place,dict(target,appearanceOnly=True)),
+                         (place,dict(target,blocks=[dict(target["blocks"][0],locked=True)]))):
+            with self.assertRaises(ValueError):validate([op],scope)
+        group=dict(op="group_blocks",id="notes",neighbor="grid",edge="bottom")
+        spread=dict(op="distribute",id="grid",members=["grid","notes"])
+        delete=dict(op="delete_block",id="grid")
+        shape=dict(members=["grid","notes"],axis="stack",span=8,weights=[2,3])
+        self.assertEqual(public_state(dict(raw,groups=[shape]))["groups"],[shape])
+        self.assertNotIn("groups",public_state(dict(raw,groups=[shape],selection=["grid"])))
+        for op in [group,spread,delete,dict(op="group_weights",id="grid",weights=[2.1,4]),
+                   dict(op="group_width",id="grid",span=8),dict(op="group_axis",id="grid",axis="row"),dict(op="detach_block",id="grid"),dict(op="ungroup",id="notes")]:
+            validate([op],state)
+            with self.assertRaises(ValueError):validate([op],scoped)
+            with self.assertRaises(ValueError):validate([op],dict(state,appearanceOnly=True))
+        for op in [dict(op="group_weights",id="grid",weights=[2,0]),dict(op="group_width",id="grid",span=7),
+                   dict(op="group_axis",id="grid",axis="invalid"),dict(group,neighbor="notes"),dict(group,edge="before"),dict(group,neighbor="unknown"),
+                   dict(spread,members=["grid","grid"]),dict(spread,members=["grid",{}]),dict(delete,id="missing")]:
+            with self.assertRaises(ValueError):validate([op],state)
+        height=dict(op="set_property",id="grid",property="stageHeight",part="self",value=621)
+        validate([height],state)
+        with self.assertRaises(ValueError):validate([dict(height,value=901)],state)
+        with self.assertRaises(ValueError):validate([delete],dict(state,blocks=[dict(blocks[0],locked=True)]))
+
+    def test_site_plan(self):
+        from server.agent import TOOLS
+        schema=next(t for t in TOOLS if t["name"]=="canvas_propose")["inputSchema"]
+        layout=schema["properties"]["changes"]["items"]["properties"]["layout"]["enum"]
+        self.assertTrue({"top","side","hero","dashboard"}<=set(layout))
+        self.setup_project()
+        path=self.edit+"agent/"
+        start=self.call(self.edit+"pages")
+        app=self.call(self.base+"edit/application")
+        target=dict(id="studio",label="作品",sections=[dict(kind="cover",title="作品",body="项目介绍",art="orbit",action="联系",to="workspace_home")])
+        home=dict(id="workspace_home",label="联系",sections=[dict(kind="contact",title="写信",body="预约交流",email="hello@example.com")])
+        plan=dict(op="plan_site",layout="top",home="studio",purpose="blog",pages=[home,target])
+        shape=dict(revision=0,layout="side",home="workspace_home",menu=[
+            dict(id="workspace_home",label="首页",version=1,notes="private")])
+        state=dict(page="workspace_home",revision="r1",blocks=[],structure=shape)
+        req=dict(state=state,changes=[plan],confirmed=True,versions=start["versions"])
+        with self.assertRaises(ValueError):
+            self.call(path+"start",dict(state=state,mode="propose",confirmed=True))
+        bad=[dict(plan,purpose="invalid"),dict(plan,home="missing"),dict(plan,pages=[home,home]),dict(plan,pages=[target]),
+             dict(plan,pages=[home,dict(target,id="constructor")]),dict(plan,rawHtml="bad")]
+        for delta in [dict(body="{{token}}"),dict(title="<img>"),dict(to="studio"),dict(to="unknown"),
+                      dict(kind="script"),dict(url="https://example.com")]:
+            bad.append(dict(plan,pages=[home,dict(target,sections=[dict(target["sections"][0],**delta)])]))
+        for change in bad:
+            with self.assertRaises(ValueError):
+                self.call(path+"review",dict(req,changes=[change]))
+        for scope in [dict(state,structure=None),dict(state,appearanceOnly=True),dict(state,blocks=[dict(id="image")])]:
+            with self.assertRaises(ValueError):
+                self.call(path+"review",dict(req,state=scope))
+        proposal=json.dumps(dict(answer="建站",changes=[plan]),ensure_ascii=False)
+        with patch("server.assistant.reply",return_value=proposal) as model:
+            answer=self.call(path+"ask",dict(provider="cli",mode="proposal",prompt="建站",state=state,confirmed=True))
+            self.assertEqual(answer["changes"],[plan])
+            self.assertNotIn("private",json.loads(model.call_args.args[2][1]["content"])["canvas"]["structure"]["menu"][0].values())
+        preview=self.call(path+"review",req)["sections"]
+        self.assertIn('href="#page=workspace_home"',preview["studio"][0]["config"]["html"])
+        point=self.call(path+"draft-save",req)
+        self.call(self.run+"agent/save-site",dict(point,confirmed=True),403)
+        with self.assertRaises(ValueError):
+            self.call(path+"save-site",point)
+        self.assertEqual(self.call(self.edit+"pages"),start)
+        self.assertEqual(self.call(self.base+"edit/application"),app)
+        store=self.center.stores[self.pid]
+        with self.assertRaises(ValueError):
+            self.center.save_site(self.pid,store,"other",dict(point,confirmed=True))
+        with patch.object(store,"_insert_audit",side_effect=ValueError("rollback")),self.assertRaises(ValueError):
+            self.call(path+"save-site",dict(point,confirmed=True))
+        self.assertEqual(self.call(self.edit+"pages"),start)
+        self.assertEqual(self.call(self.base+"edit/application"),app)
+        self.assertEqual(len(self.call(path+"draft-list",{})["drafts"]),1)
+        result=self.call(path+"save-site",dict(point,confirmed=True))
+        self.assertEqual(result["application"]["revision"],1)
+        self.assertEqual(result["application"]["layout"],"top")
+        self.assertEqual(result["application"]["purpose"],"blog")
+        self.assertIn("网站提案",store.list_audit_logs()[0]["summary"])
+        self.assertIn("网站提案",store.list_pages()["snapshots"]["workspace_home"][-1]["note"])
+        del plan["purpose"]
+        self.assertEqual(self.call(path+"draft-list",{})["drafts"],[])
+        saved=self.call(self.edit+"pages")
+        self.assertEqual(saved["versions"],dict(workspace_home=2,studio=1))
+        for k in preview:
+            self.assertEqual(preview[k],saved["pages"][k]["blocks"])
+        directory=self.call(self.base+"edit/directory")["pages"]
+        self.assertEqual([(p["label"],p["home"]) for p in directory],[("联系",False),("作品",True)])
+        req["versions"]=saved["versions"]
+        state["structure"]=dict(revision=1,layout="top",home="studio",menu=[dict(m,version=saved["versions"][m["id"]]) for m in result["application"]["menu"]])
+        # A forged empty client state cannot replace non-empty saved content.
+        denied=self.call(path+"draft-save",dict(req,changes=[dict(plan,pages=[home,dict(id="studio",label="作品")])]))
+        with self.assertRaises(ValueError):
+            self.call(path+"save-site",dict(denied,confirmed=True))
+        req["changes"]=[dict(plan,home="workspace_home",pages=[dict(id="studio",label="案例"),dict(id="workspace_home",label="留言")])]
+        first,second=[self.call(path+"draft-save",req) for _ in range(2)]
+        menu=self.call(path+"save-site",dict(first,confirmed=True))["application"]
+        self.assertEqual([m["label"] for m in menu["menu"]],["案例","留言"])
+        self.assertEqual(menu["home"],"workspace_home")
+        with self.assertRaises(ValueError):
+            self.call(path+"save-site",dict(second,confirmed=True))
+        self.assertEqual(self.call(self.edit+"pages"),saved)
+
+    def test_workbench_template(self):
+        self.setup_project("sqlite")
+        check=lambda value:self.call(self.edit+"agent/template",value)["template"]
+        start=self.call(self.edit+"pages")
+        key=dict(key="code",label="编号",type="text",required=True)
+        cost=dict(key="amount",label="金额",type="number",required=False)
+        master=dict(label="单据",fields=[key,cost],total="amount",search="code")
+        detail=dict(label="明细",fields=[dict(key,key="ref"),cost],filter="ref",chart=True)
+        jump=dict(label="明细",sourceField="code",targetField="ref",when=dict(field="amount",op="gte"))
+        single=dict(format="canvasdesk.ledger",version=1,sheets=[master])
+        pair=dict(single,sheets=[master,detail],jump=jump)
+        self.assertEqual(check(single),single)
+        self.assertEqual(check(pair),pair)
+        self.call(self.run+"agent/template",pair,403)
+        for invalid in [dict(pair,version=True),dict(pair,version=2),dict(pair,project="a"),
+                        dict(pair,sheets=[master]),dict(single,sheets=[master,detail]),
+                        dict(pair,jump=dict(jump,to="old_page")),dict(pair,jump=dict(jump,targetField="amount")),
+                        dict(pair,jump=dict(jump,when=dict(jump["when"],value="23456"))),
+                        dict(pair,jump=dict(jump,when=dict(field="code",op="gt")))]:
+            with self.assertRaises(ValueError):
+                check(invalid)
+        for extra in [dict(rows=[]),dict(fields=[dict(key,password="test")]),dict(source="old"),
+                      dict(label="md_abcdefabcdef"),dict(fields=[dict(key,label="<script>")]),
+                      dict(fields=[dict(key,key="constructor")]),dict(total="code"),dict(filter="missing"),
+                      dict(search="__proto__"),dict(chart=True),dict(fields=[cost]*51)]:
+            with self.assertRaises(ValueError):
+                check(dict(single,sheets=[dict(master,**extra)]))
+        self.assertEqual(self.call(self.edit+"pages"),start)
+        self.assertEqual(self.call(self.edit+"models")["models"],[])
+
+    def test_control_presets_and_columns(self):
+        from server.workbench_plan import blocks
+        fields=[dict(key=k,label=k,type='text' if k!='fee' else 'number') for k in ('title','kind','fee')]
+        def make(**opts):
+            ledger=dict(dict(source='items',columns=['title','kind','fee'],filter='kind',chart=False),**opts)
+            return blocks(dict(id='list',label='记录',ledger=ledger),{'items':dict(fields=fields)})
+        rows=make(filterView='multi',loadingView='skeleton',recordView='list',
+                  columnLayout=[dict(field='title',width=58,pinned=False,view='lines',detail='kind'),
+                                dict(field='fee',view='percent')])
+        self.assertEqual(rows[0]['config']['controls'][0]['switchMode'],'multi')
+        self.assertEqual(rows[-1]['config']['fieldDetails'],{'title':'kind'})
+        self.assertNotIn('title',rows[-1]['config']['pinned'])
+        self.assertEqual(rows[-1]['config']['widths']['title'],58)
+        lanes=[dict(value=str(w),label=str(w),columnLayout=[dict(field='title',width=w)]) for w in (179,198)]
+        rows=make(presentation=dict(mode='lanes',lanes=lanes,combined=True))
+        self.assertEqual([r['config']['widths']['title'] for r in rows if r['type']=='fin-grid'],[179,198])
+        rows=make(presentation=dict(mode='intake',fixedLeft=340))
+        self.assertEqual(rows[0]['config']['fixedLeft'],340)
+        for bad in [dict(filterView='range'),dict(filterView='unlisted'),dict(recordView='html'),
+                    dict(columnLayout=[dict(field='kind',width=39)]),dict(columnLayout=[dict(field='fee',pinned=1)]),
+                    dict(columnLayout=[dict(field='other')]),dict(columnLayout=[dict(field='title',view='percent')]),
+                    dict(columnLayout=[dict(field='kind',view='lines',detail='other')])]:
+            with self.assertRaises(ValueError):
+                make(**bad)
+
+    def test_reference_layout(self):
+        from server.workbench_plan import blocks, links
+        models={"src":{"fields":[{"key":k,"type":t,"label":k} for k,t in
+                                  (("name","text"),("stage","text"),("cost","number"))]}}
+        page={"id":"tickets","label":"服务", "ledger":{"source":"src","columns":["name","stage","cost"],
+              "filter":"stage","search":"name","total":"cost","chart":False}}
+        def build(**ui):
+            page["ledger"]["presentation"]=ui
+            items=blocks(page,models)
+            self.assertEqual(len(items),len({b["id"] for b in items}))
+            for wire in links(page,items):
+                self.assertTrue({wire["fromBlockId"],wire["toBlockId"]}<={b["id"] for b in items})
+            return items
+        sheet=build(mode="sheet",gap=0,padding=8,radius=6)
+        self.assertEqual([b["span"] for b in sheet],[7,5,12])
+        self.assertEqual(sheet[-1]["config"]["heightMode"],"viewport")
+        intake=build(mode="intake",split=4)
+        self.assertEqual([b["config"]["layoutZone"] for b in intake],["left","right","right","right"])
+        parts=[{"value":k,"label":k,"columns":["name"]} for k in ("待审","通过","作废")]
+        lanes=build(mode="lanes",split=5,lanes=parts)
+        self.assertEqual([b["span"] for b in lanes],[12,5,7,12])
+        self.assertEqual(lanes[2]["config"]["searchSource"],lanes[1]["id"])
+        self.assertEqual(lanes[3]["config"]["layoutZone"],"fold")
+        self.assertEqual(lanes[1]["config"]["hidden"],["stage","cost"])
+        for ui in [dict(mode="sheet",split=4),dict(mode="intake",gap=True),dict(mode="intake",split=10),
+                   dict(mode="lanes",lanes=parts[:1]*2),dict(mode="sheet",url="file:"),
+                   dict(mode="lanes",lanes=[parts[0],dict(parts[1],columns=["unknown"])])]:
+            with self.assertRaises(ValueError):
+                build(**ui)
+
+    def test_grouped_controls(self):
+        from server.workbench_plan import blocks, groups, links
+        fields=[dict(key=k,label=k,type=t) for k,t in (("name","text"),("day","date"),("cost","number"))]
+        models={"services":{"fields":fields}}
+        rule=dict(label="费用待补",field="cost",op="empty",color="#bb4400")
+        ui=dict(mode="sheet",combined=True,period="day",decimalFields=["cost"])
+        page=dict(id="services",label="服务",ledger=dict(source="services",columns=["name","day","cost"],
+                  presentation=ui,formatRules=[rule],total="cost"))
+        items=blocks(page,models)
+        strip,=groups(page,items)
+        self.assertEqual(len(strip["members"]),3)
+        self.assertTrue(strip["strip"])
+        ids={b["id"] for b in items}
+        self.assertTrue(set(strip["members"])<ids)
+        self.assertEqual(items[1]["config"]["controls"][0]["switchMode"],"year")
+        self.assertEqual(items[-1]["config"]["formatRules"],[rule])
+        self.assertEqual(items[-1]["config"]["decimalFields"],["cost"])
+        for wire in links(page,items):
+            self.assertTrue({wire["fromBlockId"],wire["toBlockId"]}<=ids)
+        for invalid in (dict(period="name"),dict(combined=False),dict(decimalFields=["name"])):
+            page["ledger"]["presentation"]=dict(ui,**invalid)
+            with self.assertRaises(ValueError):
+                blocks(page,models)
+        page["ledger"]["presentation"]=ui
+        for invalid in (dict(op="js"),dict(color="red"),dict(target="hidden"),dict(field="missing"),
+                        dict(enabled=1),dict(op="gt",value="Infinity"),dict(op="eq"),dict(blend="1")):
+            page["ledger"]["formatRules"]=[dict(rule,**invalid)]
+            with self.assertRaises(ValueError):
+                blocks(page,models)
+
+        # Exercise project persistence with a disposable model and a blank page.
+        self.setup_project()
+        menu=[dict(id="workspace_home",label="首页",version=1)]
+        state=dict(page="workspace_home",revision="r1",blocks=[],
+                   structure=dict(revision=0,home="workspace_home",layout="side",menu=menu,data=[]))
+        model=dict(alias="services",name="服务",fields=fields)
+        page.update(id="workspace_home")
+        page["ledger"].update(formatRules=[rule],presentation=dict(ui,menuGroup="经营"))
+        plan=dict(op="plan_site",layout="side",home="workspace_home",purpose="work",pages=[page],models=[model])
+        req=dict(state=state,changes=[plan],confirmed=True,versions=self.call(self.edit+"pages")["versions"])
+        path=self.edit+"agent/"
+        point=self.call(path+"draft-save",req)
+        self.call(path+"save-site",dict(point,confirmed=True))
+        saved=self.call(self.edit+"pages")["pages"]["workspace_home"]
+        self.assertTrue(saved["blockGroups"][0]["strip"])
+        self.assertEqual(saved["blocks"][-1]["config"]["formatRules"],[rule])
+        self.assertEqual(self.call(self.base+"edit/application")["menu"][0]["group"],"经营")
+
+    def test_workbench_plan(self):
+        self.exercise_workbench("sqlite")
+
+    @unittest.skipUnless(os.getenv("CANVASDESK_TEST_PG"),"disposable PostgreSQL only")
+    def test_workbench_plan_pg(self):
+        self.exercise_workbench("postgresql")
+
+    def exercise_workbench(self,engine):
+        from server import agent
+        self.setup_project(engine)
+        path=self.edit+"agent/"
+        start=self.call(self.edit+"pages")
+        app=self.call(self.base+"edit/application")
+        fields=[dict(key="code",label="编号",type="text",required=True),
+                dict(key="group_name",label="类型",type="text"),dict(key="fee",label="服务费",type="number")]
+        model=dict(alias="orders",name="服务订单",fields=fields)
+        report=dict(source="orders",columns=["code","group_name","fee"],search="code",filter="group_name",total="fee")
+        home=dict(id="workspace_home",label="订单",ledger=report)
+        plan=dict(op="plan_site",layout="side",home="workspace_home",purpose="work",pages=[home],models=[model])
+        menu=[dict(id="workspace_home",label="首页",version=1)]
+        shape=dict(revision=0,layout="side",home="workspace_home",menu=menu)
+        state=dict(page="workspace_home",revision="r1",blocks=[],structure=dict(shape,data=[]))
+        req=dict(state=state,changes=[plan],confirmed=True,versions=start["versions"])
+        review=lambda proposal:self.call(path+"review",dict(req,changes=[proposal]))
+        for denied in (dict(state,structure=shape),dict(state,shareResources=True,models=[model],structure=shape)):
+            with self.assertRaises(ValueError):
+                self.call(path+"review",dict(req,state=denied))
+        for invalid in [dict(model,alias="md_claim"),dict(model,alias="prototype"),dict(model,rows=[]),
+                        dict(model,fields=[dict(fields[0],formula="1")]),dict(model,fields=[{}]),
+                        dict(model,fields=[fields[0]]*2),dict(model,fields=[dict(fields[0],required=1)])]:
+            with self.assertRaises(ValueError):
+                review(dict(plan,models=[invalid]))
+        for invalid in [dict(total="code"),dict(search="bad"),dict(filter=[]),dict(source="ds_projects"),
+                        dict(columns=["code","code"]),dict(columns=["fee"]),dict(links=[]),dict(chart="yes")]:
+            with self.assertRaises(ValueError):
+                review(dict(plan,pages=[dict(home,ledger=dict(report,**invalid))]))
+        for invalid in [dict(plan,models=[model]*2),dict(plan,models=[model,dict(model,alias="extra",name="其他")]),
+                        dict(plan,pages=[dict(home,sections=[])]),dict(plan,models=[])]:
+            with self.assertRaises(ValueError):
+                review(invalid)
+        blocks=review(plan)["sections"]["workspace_home"]
+        self.assertEqual([b["type"] for b in blocks],["toolbar","kpi-group","chart-deck","fin-grid"])
+        self.assertEqual(blocks[1]["config"]["cards"][1]["metric"],"total_fee")
+        self.assertEqual(blocks[2]["config"]["summaryScope"],"filtered")
+        self.assertEqual(blocks[-1]["config"]["tableWidth"],"fill")
+        self.assertEqual(blocks[-1]["config"]["dataSourceId"],"orders")
+        point=self.call(path+"draft-save",req)
+        self.assertEqual(self.call(self.edit+"models")["models"],[])
+        draft=self.call(path+"draft-list",{})["drafts"][0]
+        self.assertEqual(draft["modelVersions"],{})
+        self.assertNotIn("structure",draft)
+        self.call(self.run+"agent/save-site",dict(point,confirmed=True),403)
+        store=self.center.stores[self.pid]
+        with patch.object(store,"save_page_in",side_effect=ValueError("rollback")),self.assertRaises(ValueError):
+            self.call(path+"save-site",dict(point,confirmed=True))
+        self.assertEqual(self.call(self.edit+"models")["models"],[])
+        self.assertEqual(self.call(self.edit+"pages"),start)
+        self.assertEqual(self.call(self.base+"edit/application"),app)
+        saved=self.call(path+"save-site",dict(point,confirmed=True))
+        self.assertEqual(saved["application"]["purpose"],"work")
+        self.assertIn("工作台提案",store.list_audit_logs()[0]["summary"])
+        self.assertIn("工作台提案",store.list_pages()["snapshots"]["workspace_home"][-1]["note"])
+        page=saved["pages"]["workspace_home"]["schema"]
+        self.assertEqual(len(page["links"]),4)
+        self.assertEqual(page["links"][0]["field"],"code")
+        mid=page["blocks"][-1]["config"]["dataSourceId"]
+        self.assertTrue(mid.startswith("md_"))
+        self.assertEqual(self.call(self.edit+"models")["models"][0]["rowCount"],0)
+        self.call(self.run+"models/"+mid,dict(op="insert",revision=1,confirmed=True,rows=[dict(code="private-row",fee=42)]))
+        self.assertEqual(self.call(self.run+"ledger/"+mid,{})["totals"]["fee"]["sum"],42)
+        context=self.call(path+"context",{})
+        grant=context["models"][0]
+        self.assertEqual(grant["revision"],1)
+        other=self.call(self.edit+"models",dict(name="不得共享",fields=fields,confirmed=True))["id"]
+        shape.update(revision=1,menu=[dict(menu[0],version=2)],data=[grant])
+        state.update(structure=shape,blocks=[dict(id="grid",type="fin-grid")])
+        req.update(versions=dict(workspace_home=2))
+        initial=dict(id="workspace_home",label="订单")
+        def extra(source):
+            item=dict(id="details",label="明细",ledger=dict(source=source,columns=["code","fee"]))
+            return dict(op="plan_site",layout="side",home="workspace_home",pages=[initial,item])
+        with self.assertRaises(ValueError):
+            review(extra(other))
+        with self.assertRaises(ValueError):
+            review(extra("orders"))
+        req["changes"]=[extra(mid)]
+        state["structure"]["data"]=[dict(grant,rows=["private-row"],secret="never-share")]
+        safe=agent.public_state(state)
+        self.assertNotEqual(agent.scope_key(safe),agent.scope_key(dict(safe,structure=dict(shape,data=[]))))
+        with patch("server.assistant.reply",return_value=json.dumps(dict(answer="好",changes=req["changes"]))) as model_call:
+            self.call(path+"ask",dict(provider="cli",mode="proposal",prompt="创建明细",state=state,confirmed=True))
+            prompt=model_call.call_args.args[2][1]["content"]
+            for forbidden in ("private-row","never-share","不得共享",other):
+                self.assertNotIn(forbidden,prompt)
+        stale=self.call(path+"draft-save",req)
+        self.call(self.edit+"models",dict(id=mid,revision=1,name="服务订单",fields=fields,confirmed=True))
+        with self.assertRaises(ValueError):
+            self.call(path+"save-site",dict(stale,confirmed=True))
+        with self.assertRaises(ValueError):
+            self.call(path+"draft-save",req)
+        self.assertEqual(self.call(path+"draft-list",{})["drafts"][0]["changedModels"],[mid])
+        state["structure"]["data"]=[dict(grant,revision=2)]
+        next_point=self.call(path+"draft-save",req)
+        more=self.call(path+"save-site",dict(next_point,confirmed=True))
+        grid=more["pages"]["details"]["schema"]["blocks"][-1]["config"]
+        self.assertEqual(grid["dataSourceId"],mid)
+        self.assertEqual(grid["hidden"],["group_name"])
+        self.assertEqual(self.call(self.run+"ledger/"+mid,{})["total"],1)
+
+
+    def test_conditional_navigation(self):
+        self.setup_project()
+        path=self.edit+"agent/"
+        fields=[dict(key="code",label="订单编号",type="text"),dict(key="price",label="总价",type="number")]
+        models=[dict(alias="orders",name="订单",fields=fields),
+                dict(alias="items",name="明细",fields=[dict(fields[0],key="ref"),dict(fields[1],key="fee")])]
+        cond=dict(field="price",op="gte",value="80",message="金额不足")
+        jump=dict(label="看明细",to="details",sourceField="code",targetField="ref",when=cond)
+        home=dict(id="workspace_home",label="订单",ledger=dict(source="orders",columns=["code","price"],jump=jump))
+        detail=dict(id="details",label="明细",ledger=dict(source="items",columns=["ref","fee"],total="fee"))
+        plan=dict(op="plan_site",layout="side",home="workspace_home",pages=[home,detail],models=models)
+        menu=[dict(id="workspace_home",label="首页",version=1)]
+        state=dict(page="workspace_home",revision="r1",blocks=[],structure=dict(data=[],revision=0,home="workspace_home",layout="side",menu=menu))
+        req=dict(state=state,changes=[plan],confirmed=True,versions=dict(workspace_home=1))
+        def test(change):
+            candidate=dict(home,ledger=dict(home["ledger"],jump=change))
+            return self.call(path+"review",dict(req,changes=[dict(plan,pages=[candidate,detail])]))
+        for bad in [dict(to="workspace_home"),dict(to="missing"),dict(action="none"),dict(label="<tag>"),
+                    dict(sourceField="missing"),dict(targetField="fee"),dict(targetField="missing"),dict(when=1)]:
+            with self.assertRaises(ValueError):
+                test(dict(jump,**bad))
+        for change in [dict(field="secret"),dict(op="missing"),dict(field="code"),dict(message="{{key}}"),
+                       dict(value=""),dict(value="NaN"),dict(value=[]),dict(code="1")]:
+            with self.assertRaises(ValueError):
+                test(dict(jump,when=dict(cond,**change)))
+        with self.assertRaises(ValueError):
+            test(dict(jump,when=dict(field="code",op="empty")))
+        test(dict(jump,when=dict(field="code",op="filled")))
+        test(dict(jump,when=dict(field="code",op="eq",value="A")))
+        with self.assertRaises(ValueError):
+            self.call(path+"review",dict(req,changes=[dict(plan,pages=[
+                dict(home,ledger=dict(home["ledger"],columns=["code"])),detail])]))
+        first=test(jump)["sections"]["workspace_home"][0]
+        ctrl=first["config"]["controls"][0]
+        self.assertEqual(ctrl["jumpWhen"],cond)
+        self.assertEqual(ctrl["action"],"page:details")
+        point=self.call(path+"draft-save",req)
+        result=self.call(path+"save-site",dict(point,confirmed=True))
+        main=result["pages"]["workspace_home"]["schema"]
+        self.assertEqual(main["links"][0]["relation"],"action-trigger")
+        self.assertEqual(ctrl["jumpTable"],result["pages"]["details"]["schema"]["blocks"][-1]["id"])
+        graph=self.call(self.edit+"backend/inspect")
+        link=next(l for l in graph["links"] if l["kind"]=="跨页")
+        self.assertEqual(link["conditionField"],"price")
+        self.assertNotIn("金额不足",json.dumps(link,ensure_ascii=False))
+
+
+    def test_mounted_family_properties(self):
+        from server import agent
+        tree="tree-select"
+        choices=[tree,"cascade-select","transfer-select"]
+        prop=dict(property="familyPreset",part="self",value=tree,choices=choices)
+        picker=dict(id="picker",type="ui-picker",properties=[prop])
+        versions=dict.fromkeys(choices+["date-range","pivot-values","roll-count"],1)
+        raw=dict(page="lab",revision="p1",shareProperties=True,blocks=[picker],presetVersions=versions)
+        state=agent.public_state(raw)
+        change=dict(op="set_property",id="picker",property="familyPreset",part="self",value=choices[1])
+        self.assertEqual(state["blocks"][0]["properties"][0]["choices"],choices)
+        self.assertEqual(agent.preset_search("选择器",state)[tree]["family"],"选择器")
+        self.assertTrue(agent.preset_search("值显示",state)["roll-count"]["available"])
+        self.assertFalse(agent.preset_search("值显示",state)["roll-total"]["available"])
+        self.assertFalse(agent.public_state(dict(raw,shareProperties=False))["blocks"][0]["properties"])
+        agent.validate([change],state)
+        for patch in (dict(shareProperties=False),dict(appearanceOnly=True),dict(presetVersions={}),
+                      dict(presetVersions={choices[1]:2}),dict(blocks=[dict(picker,locked=True)]),
+                      dict(blocks=[dict(picker,properties=[dict(prop,choices=[tree])])]),
+                      dict(blocks=[dict(picker,properties=[dict(prop,locked=True)])])):
+            with self.assertRaises(ValueError):
+                agent.validate([change],agent.public_state(dict(raw,**patch)))
+        cross=dict(picker,properties=[dict(prop,choices=choices+["date-range"])])
+        with self.assertRaises(ValueError):
+            agent.validate([dict(change,value="date-range")],agent.public_state(dict(raw,blocks=[cross])))
+        table=dict(id="grid",type="fin-grid",presetFields=dict(name="text",team="text",amount="number"),
+                   properties=[dict(property="fieldVisible",part=k,value="show") for k in ("name","team","amount")])
+        state=agent.public_state(dict(raw,blocks=[table]))
+        cmd=dict(op="add_preset",id="heat",target="grid",title="透视表",preset="pivot-values",
+                 version=1,params=dict(rowField="name",colField="team",valueField="amount"),bindings={})
+        agent.validate([cmd],state)
+        for patch in (dict(colField="name"),dict(valueField="name")):
+            with self.assertRaises(ValueError):
+                agent.validate([dict(cmd,params=dict(cmd["params"],**patch))],state)
+
+    def test_preset_references(self):
+        from server import agent
+        self.setup_project()
+        path=self.edit+"agent/"
+        block=dict(id="grid",type="fin-grid",presetFields={"project":"text","secret":"text","fee":"number"},
+                   properties=[dict(property="fieldVisible",part=k,value="hide" if k=="secret" else "show")
+                               for k in ("project","secret","fee")])
+        raw=dict(page="lab",revision="p1",shareProperties=True,blocks=[block],rows=["never-share"],
+                 presetVersions={"search":1,"field-picker":1,"range":1,"calculator":1,"mine":1,
+                                 "tree-select":1,"value-interval":1,"linked-form":1,"task-board":1,"custom-board":1,"flow-board":1})
+        state=agent.public_state(raw)
+        self.assertEqual(state["blocks"][0]["presetFields"],{"project":"text","fee":"number"})
+        self.assertNotIn("mine",state["presetVersions"])
+        private=agent.public_state(dict(raw,shareProperties=False))
+        self.assertNotIn("presetFields",private["blocks"][0])
+        def start(mode):
+            config=self.call(path+"start",dict(confirmed=True,mode=mode,state=raw))["config"]
+            return json.loads(Path(config["args"][-1]).read_text())
+        token=start("read")
+        def tool(name,args,status=200):
+            return self.call("/_agent",dict(token,name=name,arguments=args),status)
+        catalog=tool("preset_search",dict(query="指定字段搜索"))["presets"]
+        self.assertTrue(catalog["field-picker"]["available"])
+        boards=tool("preset_search",dict(query="看板"))["presets"]
+        self.assertTrue(all(boards[key]["available"] for key in ("task-board","custom-board","flow-board")))
+        status=dict(op="add_preset",id="states",title="进度",preset="custom-board",target="grid",version=1,
+                    params=dict(groupField="project",titleField="project",subtitleField="fee",tagField="fee"),bindings={})
+        task=dict(status,id="tasks",title="任务",preset="task-board",target="",params={})
+        agent.validate([status,task],state)
+        for invalid in [dict(task,target="grid"),dict(task,params=dict(move="direct")),
+                        dict(status,params=dict(status["params"],tagField="secret"))]:
+            with self.assertRaises(ValueError):
+                agent.validate([invalid],state)
+        with self.assertRaises(ValueError):
+            agent.validate([status],private)
+        family=tool("preset_search",dict(query="选择器"))["presets"]
+        self.assertTrue(family["tree-select"]["available"])
+        self.assertFalse(family["transfer-select"]["available"])
+        self.assertEqual(family["value-interval"]["family"],"选择器")
+        self.assertNotIn("never-share",json.dumps(catalog))
+        self.assertFalse(tool("preset_search",dict(query="净值"))["presets"]["nav"]["available"])
+        self.assertNotIn("js",tool("preset_search",dict(query="calculator"))["presets"]["calculator"])
+        tool("preset_search",dict(query="x"*161),400)
+        refs=tool("component_reference",dict(query="Semi"))["presets"]
+        self.assertEqual(set(refs),{"tree-select","linked-form"})
+        self.assertEqual(refs["tree-select"]["reference"]["component"],"TreeSelect")
+        self.assertNotIn("never-share",json.dumps(refs))
+        item=dict(preset="tree-select",version=1,params=dict(parent="project",child="fee"))
+        slider=dict(preset="value-interval",version=1,params=dict(amount="fee"))
+        bundle=dict(op="add_component",id="combo",target="grid",title="条件查询",parts=[item,slider])
+        agent.validate([bundle],state)
+        for invalid in ([item],[item,dict(slider,version=9)],[item,dict(slider,js="no")],
+                        [dict(item,params=dict(parent="project",child="project")),slider],
+                        [dict(item,params=dict(parent="secret",child="project")),slider],
+                        [item,dict(slider,params=dict(amount="project"))]):
+            with self.assertRaises(ValueError):
+                agent.validate([dict(bundle,parts=invalid)],state)
+        for denied in [private,dict(state,appearanceOnly=True),dict(state,selection=["grid"]),dict(state,presetVersions={})]:
+            with self.assertRaises(ValueError):
+                agent.validate([bundle],denied)
+        ref=catalog["search"]
+        cmd=dict(op="add_preset",id="pair",target="grid",title="查找",preset="search",
+                 version=ref["version"],params=dict(field="project",trigger="input"),bindings=ref["bind"])
+        payload=dict(changes=[cmd],revision="p1")
+        tool("canvas_propose",payload,400)
+        for bad in [dict(cmd,version=True),dict(cmd,version=2),dict(cmd,js="private"),dict(cmd,id="grid"),
+                    dict(cmd,preset="unknown"),dict(cmd,params={}),dict(cmd,params=dict(field="secret",trigger="input")),
+                    dict(cmd,params=dict(field="fee",trigger="click")),dict(cmd,bindings={"field":None}),
+                    dict(cmd,bindings={"field":dict(preset="range",version=1,output="value")}),
+                    dict(cmd,bindings={"field":dict(ref["bind"]["field"],version=2)}),
+                    dict(cmd,bindings={"field":dict(ref["bind"]["field"],version=True)}),
+                    dict(cmd,bindings={"field":dict(ref["bind"]["field"],script="bad")}),
+                    dict(cmd,target="other"),dict(cmd,page="other"),dict(cmd,params=dict(field="unknown",trigger="input"))]:
+            with self.assertRaises(ValueError):
+                agent.validate([bad],state)
+        for denied in [private,dict(state,appearanceOnly=True),dict(state,selection=["other"]),
+                       dict(state,presetVersions={"search":1})]:
+            with self.assertRaises(ValueError):
+                agent.validate([cmd],denied)
+        with self.assertRaises(ValueError):
+            agent.validate([cmd,cmd],state)
+        agent.validate([cmd],state)
+        no_table=dict(cmd,preset="document-review",target="",params={},bindings={})
+        agent.validate([no_table],dict(state,blocks=[],presetVersions={"document-review":1}))
+        with self.assertRaises(ValueError):
+            agent.validate([dict(cmd,target="")],state)
+        agent.validate([dict(cmd,bindings={})],state)
+        agent.validate([dict(cmd,preset="range",bindings={},params=dict(field="fee"))],state)
+        with patch("server.assistant.reply",return_value=json.dumps(dict(answer="预设",changes=[cmd]))) as reply:
+            req=dict(state=raw,prompt="按指定字段搜索",mode="proposal",provider="cli",confirmed=True)
+            self.assertEqual(self.call(path+"ask",req)["changes"],[cmd])
+            text=reply.call_args.args[2][1]["content"]
+            self.assertIn("field-picker",text)
+            self.assertNotIn("never-share",text)
+            self.assertNotIn("serverPy",text)
+        token=start("propose")
+        tool("canvas_propose",dict(payload,revision="old"),400)
+        self.assertEqual(tool("canvas_propose",payload)["status"],"pending")
+        self.assertIsNone(tool("proposal_status",{})["accepted"])
+
+
+    @patch("server.model_client.codex_command",return_value=["offline-fixture"])
+    @patch("server.model_client.reply")
+    def test_development_scope_and_rounds(self,reply,cli):
+        self.setup_project()
+        before=self.call(self.edit+"pages")
+        path=self.edit+"agent/task-"
+        state=dict(page="workspace_home",revision="rev",rows=["private"],
+                   brief=dict(goal="private"),models=[dict(id="private")],
+                   blocks=[dict(id="table",type="fin-grid",source="ds_projects",config=dict(sql="private")),
+                           dict(id="locked",type="template-html",locked=True,html="private")])
+        req=dict(state=state,prompt="设置紧凑表格",provider="cli",repair=True)
+        self.call(self.run+"agent/task-prepare",req,403)
+        with self.assertRaises(ValueError):
+            self.call(path+"prepare",dict(req,prompt="token=hidden-value"))
+        for goals in [["search","search"],["search","private"],"search",[{}]]:
+            with self.assertRaises(ValueError):
+                self.call(path+"prepare",dict(req,goals=goals))
+        packet=self.call(path+"prepare",req)
+        self.assertTrue(packet["protect"])
+        self.assertFalse(packet["allowDelete"])
+        self.assertNotIn("private",json.dumps(packet))
+        body=json.loads(packet["messages"][1]["content"])
+        self.assertNotIn("delete_block",body["catalog"]["operations"])
+        self.assertNotIn("plan_site",body["catalog"]["operations"])
+        self.assertTrue(body["canvas"]["blocks"][1]["locked"])
+        change=dict(op="set_density",id="table",density="compact")
+        result=json.dumps(dict(answer="完成",changes=[change]))
+        reply.return_value=result
+        step=dict(task=packet["task"],round=1,revision="rev",confirmed=True)
+        for bad in [dict(confirmed=False),dict(round=2),dict(revision="changed")]:
+            with self.assertRaises(ValueError):
+                self.call(path+"step",dict(step,**bad))
+        reply.assert_not_called()
+        self.assertEqual(self.call(path+"step",step)["changes"],[change])
+        self.assertEqual(reply.call_args.args[2],packet["messages"])
+        step.update(round=2)
+        for issues in ([],[dict(code="private")]):
+            with self.assertRaises(ValueError):
+                self.call(path+"step",dict(step,issues=issues))
+        issue=dict(code="overflow",device="phone",page="workspace_home",pixels=43,
+                   id="private",message="private",content="private")
+        self.call(path+"step",dict(step,issues=[issue]))
+        correction=json.loads(reply.call_args.args[2][1]["content"])["correction"]
+        self.assertEqual(correction["previousChanges"],[change])
+        self.assertNotIn("private",json.dumps(correction))
+        self.assertEqual(correction["issues"][0]["pixels"],43)
+        with self.assertRaises(ValueError):
+            self.call(path+"step",dict(step,round=3))
+        self.assertEqual(reply.call_count,2)
+        packet=self.call(path+"prepare",dict(req,prior=[change],repair=False))
+        self.assertEqual(json.loads(packet["messages"][1]["content"])["priorChanges"],[change])
+        self.assertEqual(packet["limit"],1)
+        reply.return_value=json.dumps(dict(answer="删除",changes=[dict(op="delete_block",id="table")]))
+        self.assertIn("problem",self.call(path+"step",dict(step,round=1,task=packet["task"])))
+        self.assertEqual(before,self.call(self.edit+"pages"))
+
+    @patch("server.model_client.codex_command",return_value=["offline-fixture"])
+    @patch("server.model_client.reply")
+    def test_development_conflict_and_cancel(self,reply,cli):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        self.setup_project()
+        path=self.edit+"agent/task-"
+        req=dict(provider="cli",state=dict(page="workspace_home",revision="base"),prompt="调整标题",repair=True)
+        def prepare():
+            task=self.call(path+"prepare",req)["task"]
+            return dict(task=task,confirmed=True,round=1,revision="base")
+        step=prepare()
+        other=self.call("/projects",dict(name="其他",engine="sqlite"),201)
+        with self.assertRaises(ValueError):
+            self.call("/p/"+other["id"]+"/edit/api/v1/agent/task-step",step)
+        self.call(self.edit+"pages/workspace_home",dict(schema=dict(id="workspace_home",name="changed",blocks=[])))
+        with self.assertRaisesRegex(ValueError,"页面版本"):
+            self.call(path+"step",step)
+        reply.assert_not_called()
+        step=prepare()
+        example=json.dumps(dict(answer="就绪",changes=[dict(op="rename_page",title="新标题")]))
+        started=threading.Event()
+        end=threading.Event()
+        def pause(*args,**kwargs):
+            started.set()
+            self.assertTrue(end.wait(5))
+            return example
+        reply.side_effect=pause
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future=pool.submit(self.call,path+"step",step)
+            try:
+                self.assertTrue(started.wait(4))
+                with self.assertRaises(ValueError):
+                    self.call(path+"step",step)
+                self.assertTrue(self.call(path+"cancel",step)["closed"])
+            finally:
+                end.set()
+            with self.assertRaisesRegex(ValueError,"取消"):
+                future.result(timeout=4)
+        reply.side_effect=["bad-private-content",example]
+        step=prepare()
+        self.assertIn("problem",self.call(path+"step",step))
+        self.assertEqual(self.call(path+"step",dict(step,round=2))["changes"][0]["title"],"新标题")
+        self.assertNotIn("bad-private-content",str(reply.call_args))
+        self.assertEqual(self.call(self.edit+"pages")["pages"]["workspace_home"]["name"],"changed")
+
+    @patch("server.model_client.codex_command",return_value=["offline-fixture"])
+    @patch("server.model_client.reply")
+    def test_development_repair_preserves_content(self,reply,cli):
+        self.setup_project()
+        path=self.edit+"agent/task-"
+        state=dict(page="workspace_home",revision="r1",sources=["ds_projects"],blocks=[dict(id="note",type="template-html")])
+        req=dict(state=state,prompt="搜索和表格",provider="cli",repair=True,allowDelete=True)
+        table=dict(op="add_table",id="tbl",title="项目",source="ds_projects")
+        search=dict(op="add_search",id="find_projects",title="检索",target="tbl")
+        resize=dict(op="resize",id="find_projects",span=6)
+        initial=[table,search]
+        for changes,issue,expected in [([table],"overflow","未采用修正版"),
+                ([*initial,dict(op="delete_block",id="note")],"invalid","不能新增"),
+                ([*initial,resize],"overlap","")]:
+            task=self.call(path+"prepare",req)["task"]
+            step=dict(task=task,confirmed=True,round=1,revision="r1")
+            reply.side_effect=[json.dumps(dict(answer="建议",changes=c)) for c in [initial,changes]]
+            self.assertEqual(self.call(path+"step",step)["changes"],initial)
+            packet=self.call(path+"step",dict(step,round=2,issues=[dict(code=issue,page="workspace_home")]))
+            if expected:
+                self.assertIn(expected,packet["problem"])
+            else:
+                self.assertEqual(packet["changes"],changes)
+
+    @patch("server.model_client.reply")
+    def test_development_provider_and_expiry(self,reply):
+        self.setup_project()
+        path=self.edit+"agent/task-"
+        address=self.edit+"ai/config"
+        config=dict(baseUrl="https://example.test/v1",model="first",apiKey="private-fixture")
+        self.call(address,config)
+        req=dict(provider="api",prompt="修改标题",state=dict(page="workspace_home",revision="r"))
+        def prepare():
+            packet=self.call(path+"prepare",req)
+            self.assertNotIn("private-fixture",str(packet))
+            self.assertEqual(packet["limit"],1)
+            return dict(task=packet["task"],confirmed=True,round=1,revision="r")
+        step=prepare()
+        self.call(address,dict(config,model="other"))
+        with self.assertRaisesRegex(ValueError,"模型或接入"):
+            self.call(path+"step",step)
+        with patch("server.development.time.monotonic",return_value=100):
+            step=prepare()
+        with patch("server.development.time.monotonic",return_value=701):
+            with self.assertRaisesRegex(ValueError,"任务已结束"):
+                self.call(path+"step",step)
+        with self.assertRaisesRegex(ValueError,"过期"):
+            self.call(path+"prepare",dict(req,versions={"workspace_home":999}))
+        reply.assert_not_called()
+
+    @patch("server.model_client.codex_command",return_value=["offline-fixture"])
+    @patch("server.development.subprocess.run")
+    def test_development_doctor_is_offline(self,run,cli):
+        self.setup_project()
+        path=self.edit+"agent/task-doctor"
+        done=lambda text:subprocess.CompletedProcess([],0,stdout=text.encode())
+        run.side_effect=[done("--sandbox --ephemeral"),done("private"),done(
+            "--ephemeral --ignore-user-config --skip-git-repo-check --sandbox --disable"),done("codex-cli 1.2.3")]
+        first=self.call(path,{})
+        self.assertFalse(first["ready"])
+        self.assertNotIn("private",str(first))
+        info=self.call(path,{})
+        self.assertTrue(info["ready"])
+        self.assertEqual(info["version"],"1.2.3")
+        for call in run.call_args_list:
+            self.assertIn(call.args[0][1:],(["exec","--help"],["--version"]))
+            self.assertNotIn("input",call.kwargs)
+
+    def test_business_repair_constraints(self):
+        from server.development import check_repair
+        from copy import deepcopy
+        original=[dict(op="plan_site",home="main",pages=[
+            dict(id="main",ledger=dict(source="orders",columns=["code","fee"],jump=dict(to="detail",when=dict(value="150")))),
+            dict(id="detail",ledger=dict(source="items",columns=["code"]))])]
+        issues=[dict(code="need_search")]
+        fixed=deepcopy(original)
+        fixed[0]["pages"][0]["ledger"]["search"]="code"
+        check_repair(original,fixed,issues,"main")
+        for problem in ("page","field","rule","other"):
+            unsafe=deepcopy(fixed)
+            pages=unsafe[0]["pages"]
+            if problem=="page":
+                pages.pop()
+            if problem=="field":
+                pages[0]["ledger"]["columns"].pop()
+            if problem=="rule":
+                pages[0]["ledger"]["jump"]["when"]["value"]="0"
+            if problem=="other":
+                pages[0]["ledger"]["filter"]="code"
+            with self.assertRaises(ValueError):
+                check_repair(original,unsafe,issues,"main")
+        initial=[dict(op="add_table",id="tbl",source="ds_projects")]
+        check_repair(initial,[*initial,dict(op="add_search",target="tbl")],issues,"main")
+        with self.assertRaises(ValueError):
+            check_repair(initial,[dict(op="add_search",target="tbl")],issues,"main")
+        with self.assertRaises(ValueError):
+            check_repair(initial,[*initial,dict(op="add_table",id="other")],issues,"main")
+
+    def test_business_acceptance(self):
+        self.setup_project()
+        path=self.edit+"agent/acceptance"
+        fields=[dict(key=k,type=t,required=True) for k,t in (
+            ("code","text"),("kind","text"),("fee","number"),("due","date"),("paid","boolean"))]
+        mid=self.call(self.edit+"models",dict(name="订单",fields=[dict(f,label=f["key"]) for f in fields],confirmed=True))["id"]
+        self.call(self.run+"models/"+mid,dict(op="insert",revision=1,confirmed=True,rows=[
+            dict(code="private-row",kind="private-kind",fee=42,due="2026-03-10",paid="是")]))
+        def snapshot():
+            return (self.call(self.edit+"pages"),self.call(self.edit+"models"),
+                    self.call(self.run+"ledger/"+mid,{}),self.call(self.run+"ledger/ds_projects",{}))
+        before=snapshot()
+        req=dict(kind="model",fields=fields,write=True,
+                 rankings=[dict(groupBy="kind",metricField="fee",agg="sum")],
+                 probes=[dict(kind=k,field=f) for k,f in (("search","code"),("filter","kind"),
+                         ("filter","fee"),("filter","due"),("filter","paid"),("search","missing"))])
+        self.call(self.run+"agent/acceptance",req,403)
+        r=self.call(path,req)
+        self.assertNotIn("private",json.dumps(r))
+        self.assertEqual(r["write"],"passed")
+        self.assertEqual(len(r["page"]["ids"]),2)
+        self.assertEqual(r["page"]["total"],6)
+        self.assertEqual(r["page"]["totals"]["fee"]["sum"],987)
+        self.assertEqual(r["page"]["totals"]["fee"]["avg"],164.5)
+        self.assertEqual([v for k,v in r["page"]["rankings"][0]["entries"]],[379,329,279])
+        self.assertEqual([x["batch"]["total"] for x in r["results"][:-1]],[1,2,1,1,3])
+        mapped=dict(fields=fields,mapping={f["key"]:f["key"] for f in fields})
+        self.assertEqual(self.call(path,dict(req,mappings=[mapped,dict(mapped,mapping=dict(code="missing")),
+            dict(mapped,mapping=dict(code="code"))]))["mappings"],["passed","field","validation"])
+        self.assertEqual(r["results"][-1],dict(error="field"))
+        self.assertEqual(r["empty"]["total"],0)
+        self.assertEqual(r["cleared"]["total"],6)
+        year=self.call(path,dict(req,probes=[dict(kind="year",field="due")]))["results"][0]
+        self.assertEqual(year["batch"]["period"],dict(yr=4,n=6))
+        self.assertEqual([year["batch"]["total"],year["restored"]["total"]],[4,6])
+        self.assertEqual(self.call(path,dict(req,write=False))["write"],"skipped")
+        self.assertEqual(self.call(path,dict(kind="projects",write=True))["write"],"passed")
+        self.assertEqual(snapshot(),before)
+        for extra in [dict(rows=[]),dict(kind="remote"),dict(sql="x"),dict(id=mid),
+                      dict(fields=[dict(fields[0],value="private")]),dict(write="yes"),
+                      dict(rankings=[dict(groupBy="fee",sql="x")]),dict(probes=req["probes"]*6),
+                      dict(probes=[dict(kind="search",field="code",value="private")])]:
+            with self.assertRaises(ValueError):
+                self.call(path,dict(req,**extra))
+        self.assertEqual(snapshot(),before)
+
+    def test_development_external_check(self):
+        self.setup_project()
+        path=self.edit+"agent/"
+        state=dict(page="workspace_home",revision="r1",blocks=[dict(id="tbl",type="fin-grid")])
+        req=dict(mode="propose",confirmed=True,state=state)
+        args=dict(revision="r1",changes=[dict(op="set_density",id="tbl",density="compact")])
+        def tool(name,args=None,status=200):
+            return self.call("/_agent",dict(key,name=name,arguments=args or {}),status)
+        for mode,grant in (("read",True),("propose",False),("propose",True)):
+            auth=self.call(path+"start",dict(req,mode=mode,allowChecks=grant))
+            key=json.loads(Path(auth["config"]["args"][-1]).read_text())
+            if not tool("canvas_inspect")["checkEnabled"]:
+                tool("canvas_check",args,400)
+        sync=dict(tab=auth["tab"],state=state)
+        current=dict(args,changes=[])
+        tool("canvas_propose",current,400)
+        ref=dict(id=tool("canvas_check",current)["id"])
+        self.assertEqual(self.call(path+"sync",sync)["check"]["changes"],[])
+        report=dict(checked=["workspace_home"],business=[dict(page="workspace_home",id="tbl",kind="write",status="pass")])
+        self.call(path+"sync",dict(sync,checkId=ref["id"],report=report))
+        self.assertEqual(tool("canvas_check_status",ref)["report"]["business"],report["business"])
+        self.assertEqual(tool("proposal_status")["status"],"idle")
+        for code in ("invalid","binding"):
+            ref=dict(id=tool("canvas_check",args)["id"])
+            self.assertEqual(tool("canvas_check_status",ref)["status"],"checking")
+            tool("canvas_check",args,400)
+            self.assertEqual(self.call(path+"sync",sync)["check"]["changes"],args["changes"])
+            report=dict(issues=[dict(code=code,message="private"),dict(code="private"),
+                                dict(code="phoneRows",device="phone",id="tbl",page="workspace_home",shown=9)],
+                        visual=[dict(id="tbl",cut=["private"],shown=9)],reason="private",
+                        checked=["workspace_home","private"],sizes=[dict(page="workspace_home",id="tbl",
+                        device="phone",height=650,text="private")],impact=dict(added=2,removed=1,custom="private"))
+            report["business"]=[dict(page="workspace_home",id="tbl",kind="write",status="pass",
+                                      detail="private",label="private",rows=["private"]),
+                                dict(page="workspace_home",id="private",kind="write",status="fail"),
+                                dict(page="private",id="tbl",kind="write",status="pass"),
+                                dict(page="workspace_home",id="tbl",kind="private",status="pass")]
+            self.call(path+"sync",dict(sync,checkId=ref["id"],report=report))
+            ready=tool("canvas_check_status",ref)
+            self.assertEqual(ready["report"]["impact"]["added"],2)
+            self.assertIn(dict(code="phoneRows",device="phone",id="tbl",page="workspace_home"),ready["report"]["issues"])
+            self.assertNotIn("visual",ready["report"])
+            self.assertNotIn("shown",json.dumps(ready))
+            self.assertEqual(ready["report"]["business"],[dict(page="workspace_home",id="tbl",kind="write",status="pass")])
+            self.assertNotIn("private",json.dumps(ready))
+            self.assertEqual(tool("proposal_status")["status"],"idle")
+            if code=="invalid":
+                tool("canvas_propose",args,400)
+        self.call(path+"sync",dict(sync,state=dict(state,revision="r2")))
+        tool("canvas_check_status",ref,400)
+        self.assertEqual(tool("proposal_status")["status"],"idle")
+
     def test_agent(self):
         self.setup_project()
         state=dict(page="lab",revision="r1",sources=["ds_projects"],rows=["private"],
@@ -52,6 +1314,17 @@ class StudioTest(unittest.TestCase):
             return self.call("/_agent",dict(key,name=name,arguments=args or {}),status)
 
         snapshot=tool("canvas_inspect")
+        self.assertEqual(snapshot["designGuide"],tool("block_catalog")["designGuide"]["id"])
+        tool("project_pages",status=400)
+        self.call(self.edit+"pages/other",dict(schema=dict(id="other",name="second",blocks=[],subtitle="private")))
+        self.call("/projects",dict(name="private",engine="sqlite",
+                  pages=dict(hidden=dict(id="hidden",name="private",blocks=[]))),201)
+        self.call(path+"start",dict(request,sharePages=True))
+        key=json.loads(file.read_text())
+        directory=tool("project_pages")
+        self.assertEqual([p["id"] for p in directory["pages"]],["workspace_home","other"])
+        self.assertNotIn("private",json.dumps(directory))
+        tool("project_pages",dict(pid="other"),400)
         self.assertNotIn("private",json.dumps(snapshot))
         self.assertIn("add_search",tool("block_catalog")["operations"])
         proposal=dict(revision="r1",changes=[dict(op="rename_page",title="新标题")])
@@ -59,6 +1332,7 @@ class StudioTest(unittest.TestCase):
         auth=self.call(path+"start",dict(request,mode="propose"))
         tool("canvas_inspect",status=400)
         key=json.loads(file.read_text())
+        tool("project_pages",status=400)
         for op in (dict(op="eval"), dict(op="rename_page",title="<script>"),
                    dict(op="resize",id="tbl",span=13),dict(op="rename_page",title="x",extra=True)):
             tool("canvas_propose",dict(proposal,changes=[op]),400)
@@ -81,6 +1355,285 @@ class StudioTest(unittest.TestCase):
         self.call(path+"stop",dict(tab=auth["tab"]))
         self.assertFalse(file.exists())
         tool("canvas_inspect",status=400)
+
+    def test_project_assistant(self):
+        self.setup_project()
+        path=self.edit+"agent/"
+        for action in ("context","brief","review","save-batch"):
+            self.call(self.run+"agent/"+action,{},403)
+        self.assertEqual(self.call(path+"context",{})["version"],0)
+        brief=dict(goal="工作台",rules="只改外观",decisions="保留布局")
+        first=dict(brief=brief,version=0,confirmed=True)
+        self.assertEqual(self.call(path+"brief",first)["version"],1)
+        with self.assertRaises(ValueError):
+            self.call(path+"brief",first)
+        self.assertEqual(self.call(path+"context",{})["brief"],brief)
+        self.assertNotIn("保留布局",json.dumps(self.call(self.edit+"assets"),ensure_ascii=False))
+        table=dict(id="table",type="fin-grid",source="demo",config={"key":"private"})
+        state=dict(page="one",revision="r1",blocks=[table,dict(id="hidden",title="private")],
+                   models=[dict(id="model",fields=[dict(key="name",rows=["private"])])],
+                   flows=[dict(id="flow",steps=["private"])],brief=brief)
+        color=dict(op="set_color",id="table",channel="bg",region="head",color="#2693ffff")
+        density=dict(op="set_density",id="table",page="two",density="compact")
+        limited=dict(state,selection=["table"],appearanceOnly=True)
+        self.call(path+"review",dict(state=limited,changes=[color]))
+        for op in (dict(color,id="hidden"),dict(color,color="bad"),dict(op="rename",id="table",title="x"),density):
+            with self.assertRaises(ValueError):
+                self.call(path+"review",dict(state=limited,changes=[op]))
+        request=dict(mode="proposal",provider="cli",prompt="统一外观",confirmed=True)
+        with patch("server.assistant.reply",return_value=json.dumps(dict(answer="ok",changes=[color]))) as reply:
+            self.call(path+"ask",dict(request,state=limited))
+            canvas=json.loads(reply.call_args.args[2][1]["content"])["canvas"]
+            self.assertFalse({"brief","models","flows"} & canvas.keys())
+            self.assertNotIn("private",json.dumps(canvas))
+        state.update(extraPages=[dict(page="two",revision="r1",blocks=[table])],shareBrief=True,shareResources=True)
+        with patch("server.assistant.reply",return_value=json.dumps(dict(answer="ok",changes=[color,density]))) as reply:
+            proposal=self.call(path+"ask",dict(request,state=state))
+            self.assertEqual(proposal["changes"],[color,density])
+            canvas=json.loads(reply.call_args.args[2][1]["content"])["canvas"]
+            self.assertEqual(canvas["brief"],brief)
+            self.assertEqual(canvas["models"][0]["fields"],[dict(key="name")])
+            self.assertNotIn("private",json.dumps([canvas["extraPages"],canvas["flows"]]))
+        auth=self.call(path+"start",dict(state=state,mode="propose",confirmed=True))
+        key=json.loads(Path(auth["config"]["args"][-1]).read_text())
+        args=dict(revision="r1",changes=[color,density])
+        pending=self.call("/_agent",dict(key,name="canvas_propose",arguments=args))
+        with self.assertRaises(ValueError):
+            self.call(path+"sync",dict(tab=auth["tab"],state=dict(state,extraPages=[])))
+        self.call(path+"decision",dict(tab=auth["tab"],state=state,id=pending["id"],decision="applied",accepted=[1]))
+        self.assertEqual(self.call("/_agent",dict(key,name="proposal_status",arguments={}))["accepted"],[1])
+
+    def test_project_batch_version_conflict(self):
+        self.setup_project()
+        path=self.edit+"agent/save-batch"
+        pages={}
+        for key in ("one","two"):
+            schema=dict(id=key,name=key,blocks=[])
+            self.call(self.edit+"pages/"+key,dict(schema=schema,expectedVersion=0))
+            pages[key]=dict(schema=dict(schema,name="new "+key),expectedVersion=1)
+        with self.assertRaises(ValueError):
+            self.call(path,dict(pages=pages))
+        pages["two"]["expectedVersion"]=2
+        with self.assertRaises(ValueError):
+            self.call(path,dict(pages=pages,confirmed=True))
+        before=self.call(self.edit+"pages")
+        self.assertEqual(before["versions"],dict(one=1,two=1,workspace_home=1))
+        self.assertEqual(before["pages"]["one"]["name"],"one")
+        pages["two"]["expectedVersion"]=1
+        self.call(path,dict(pages=pages,confirmed=True))
+        after=self.call(self.edit+"pages")
+        self.assertEqual(after["versions"],dict(one=2,two=2,workspace_home=1))
+        self.assertEqual(after["pages"]["one"]["name"],"new one")
+
+    @patch("server.model_client.codex_command",return_value=["offline-fixture"])
+    @patch("server.model_client.reply")
+    def test_chat_scope(self,reply,cli):
+        self.setup_project()
+        path=self.edit+"agent/task-"
+        state=dict(page="workspace_home",revision="rev",blocks=[dict(id="tbl",type="fin-grid",source="ds_projects")])
+        turn=dict(question="调整行距",answer="哪一张表？")
+        req=dict(state=state,prompt="第二张",provider="cli",conversation=[turn])
+        for extra in (dict(conversation=[turn]*4),dict(conversation=[dict(turn,role="system")]),
+                      dict(conversation=None),dict(allowDelete=True),dict(protect=False),dict(repair=True)):
+            with self.assertRaises(ValueError):
+                self.call(path+"prepare",dict(req,**extra))
+        reply.assert_not_called()
+        question=dict(answer="哪一张表？",need="table",changes=[])
+        for i,result in enumerate((question,dict(question,need="other"),dict(question,options=["foreign"]),
+                                   dict(question,changes=[dict(op="set_density",id="tbl",density="compact")]))):
+            packet=self.call(path+"prepare",req)
+            self.assertEqual(packet["limit"],1)
+            self.assertEqual(json.loads(packet["messages"][1]["content"])["conversation"],[turn])
+            reply.return_value=json.dumps(result)
+            plan=self.call(path+"step",dict(task=packet["task"],round=1,revision="rev",confirmed=True))
+            if i==0:
+                self.assertEqual(plan["need"],"table")
+                self.assertEqual(plan["changes"],[])
+            else:
+                self.assertIn("problem",plan)
+                self.assertNotIn("changes",plan)
+            self.call(path+"cancel",dict(task=packet["task"]))
+
+    def test_assistant_reference_inputs(self):
+        self.setup_project()
+        path=self.edit+"agent/"
+        state=dict(page="workspace_home",revision="r1",blocks=[])
+        raw=b"\xff\xd8\xfftest\xff\xd9"
+        image="data:image/jpeg;base64,"+base64.b64encode(raw).decode("ascii")
+        req=dict(state=state,prompt="参考 https://example.org/studio",provider="cli",
+                 mode="question",confirmed=True,images=[image,image],cliModel="fixture-1")
+        paths=[]
+        def local(command,**kwargs):
+            self.assertEqual(command[command.index("--model")+1],"fixture-1")
+            self.assertEqual(command.count("--image"),2)
+            self.assertEqual(command[-1],"-")
+            self.assertIn("read-only",command)
+            self.assertNotIn(b"base64",kwargs["input"])
+            for index,arg in enumerate(command):
+                if arg=="--image":
+                    path=Path(command[index+1])
+                    self.assertEqual(path.parent,Path(kwargs["cwd"]).resolve())
+                    self.assertEqual(path.read_bytes(),raw)
+                    paths.append(path)
+            return subprocess.CompletedProcess(command,0,b"OK")
+        with patch("server.model_client.codex_command",return_value=["offline-fixture"]), \
+             patch("server.model_client.subprocess.run",side_effect=local) as run:
+            for extra in [dict(images="url"),dict(images=[image]*4),dict(images=["/tmp/x"]),
+                          dict(images=["https://example.org/a.jpg"]),dict(images=[image[:-4]+"@@!!"]),
+                          dict(cliModel="--help"),dict(cliModel="x --flag"),dict(confirmed=False),
+                          dict(prompt="https://name:private@example.org/"),dict(prompt="https://example.org/?token=private")]:
+                with self.assertRaises(ValueError):
+                    self.call(path+"ask",dict(req,**extra))
+            run.assert_not_called()
+            packet=self.call(path+"task-prepare",req)
+            self.assertIn("fixture-1",packet["destination"])
+            self.assertNotIn(image,json.dumps(packet))
+            self.call(path+"task-cancel",dict(task=packet["task"]))
+            run.assert_not_called()
+            self.assertEqual(self.call(path+"ask",req)["answer"],"OK")
+            self.assertTrue(paths and all(not file.exists() for file in paths))
+        cfg=dict(baseUrl="https://example.test/v1/responses",model="vision")
+        self.call(self.edit+"ai/config",cfg)
+        with patch("server.ai_gateway.request_json") as send:
+            send.return_value=dict(output=[dict(type="message",content=[dict(type="output_text",text="OK")])])
+            with self.assertRaises(ValueError):
+                self.call(path+"ask",dict(req,provider="api"))
+            send.assert_not_called()
+            self.call(path+"ask",dict(req,provider="api",cliModel=""))
+            payload=json.loads(send.call_args.args[0].data)
+            self.assertFalse(payload["store"])
+            parts=payload["input"][-1]["content"]
+            self.assertEqual(parts[0]["type"],"input_text")
+            self.assertEqual(parts[1:],2*[dict(type="input_image",image_url=image)])
+
+    @patch("server.model_client.codex_command",return_value=["offline-fixture"])
+    @patch("server.model_client.reply")
+    def test_editor_rules(self,reply,cli):
+        self.setup_project()
+        api=self.edit+"agent/"
+        endpoint=self.base+"edit/ai-edit-rules"
+        before=self.call(self.edit+"pages")
+        initial=self.call("/ai-edit-rules")
+        self.assertEqual(initial,self.call(endpoint))
+        self.assertFalse((self.center.root/"ai-edit-rules.json").exists())
+        self.assertIn("工程工具优先",initial["order"])
+        self.assertIn("左一点",initial["default"])
+        self.call(self.base+"run/ai-edit-rules",status=403)
+        self.call(self.base+"run/ai-edit-rules",{},403)
+        state=dict(page="workspace_home",revision="v1",blocks=[dict(id="g",type="fin-grid")])
+        data=dict(state=state,provider="cli",prompt="把表头向左挪一点",conversation=[])
+        task=self.call(api+"task-prepare",data)
+        self.assertIn(initial["order"],task["messages"][0]["content"])
+        text="保留海蓝色的表头，优先检查对比度。"
+        rules=dict(prompt=text,share=False)
+        for value in (" ", "x"*2001, "token: private", "https://example.org/", "<script>", {}, False):
+            with self.assertRaises(ProjectError):
+                self.call(endpoint,dict(revision="",rules=dict(rules,prompt=value)))
+        saved=self.call(endpoint,dict(revision="",rules=rules))
+        self.call("/ai-edit-rules",dict(revision="",rules=rules),409)
+        self.assertEqual(self.call("/ai-edit-rules")["rules"],rules)
+        self.assertNotIn(text,self.call(self.base+"edit").decode())
+        other=self.call("/projects",dict(name="另一个",engine="sqlite"),201)["id"]
+        self.assertEqual(self.call("/p/"+other+"/edit/ai-edit-rules")["rules"],rules)
+        with self.assertRaisesRegex(ValueError,"规则已变化"):
+            self.call(api+"task-step",dict(task=task["task"],round=1,revision="v1",confirmed=True))
+        reply.assert_not_called()
+        task=self.call(api+"task-prepare",dict(data,rules="client override"))
+        reply.return_value=json.dumps(dict(answer="待预览",changes=[]))
+        self.call(api+"task-step",dict(task=task["task"],round=1,revision="v1",confirmed=True))
+        self.assertIn(text,reply.call_args.args[2][0]["content"])
+        self.assertNotIn("client override",str(reply.call_args))
+        with patch("server.assistant.reply",return_value="建议") as model:
+            self.call(api+"ask",dict(data,confirmed=True,mode="question"))
+            self.assertIn(text,model.call_args.args[2][0]["content"])
+            model.return_value=json.dumps(dict(picks=[dict(n=1,tool="fieldShift",value=-4)]))
+            self.call(api+"ink-tools",dict(provider="api",confirmed=True,items=[
+                dict(n=1,text="靠起始位置",area="header",tools=["fieldShift"])]))
+            self.assertIn(text,model.call_args.args[2][0]["content"])
+            self.assertNotIn("workspace_home",str(model.call_args))
+            fine=dict(provider="api",confirmed=True,items=[dict(n=1,text="金额更突出",area="cell",tools=["partStyle"])])
+            answer=dict(picks=[dict(n=1,tool="partStyle",value=dict(size=16,weight=700))])
+            model.return_value=json.dumps(answer)
+            self.assertEqual(self.call(api+"ink-tools",fine)["picks"],answer["picks"])
+            for invalid in (dict(size=88),dict(color="url(a)"),dict(x=1,y=2,size=14,padding=2),dict(id="other")):
+                model.return_value=json.dumps(dict(picks=[dict(n=1,tool="partStyle",value=invalid)]))
+                with self.assertRaisesRegex(ValueError,"工具选项"):
+                    self.call(api+"ink-tools",fine)
+        auth=self.call(api+"start",dict(state=state,confirmed=True,mode="read"))
+        key=json.loads(Path(auth["config"]["args"][-1]).read_text())
+        def external():
+            return self.call("/_agent",dict(key,name="block_catalog",arguments={}))["editRules"]
+        self.assertIn("先判断能否直接调整",external())
+        self.assertNotIn(text,external())
+        updated=self.call(endpoint,dict(saved,rules=dict(rules,share=True)))
+        self.assertIn(text,external())
+        self.call(endpoint,dict(updated,rules=dict(prompt=initial["default"],share=False)))
+        self.assertEqual(self.call(endpoint)["rules"],dict(prompt=None,share=False))
+        self.assertNotIn(text,external())
+        self.assertEqual(before,self.call(self.edit+"pages"))
+
+    def test_bad_editor_rules_are_preserved(self):
+        path=self.center.root/"ai-edit-rules.json"
+        path.write_text("broken")
+        self.assertIn("error",self.call("/ai-edit-rules"))
+        self.assertIn("先判断能否直接调整",self.center.edit_prompt())
+        with self.assertRaises(ProjectError):
+            self.call("/ai-edit-rules",dict(revision="",rules=dict(prompt="新规则",share=False)))
+        self.assertEqual(path.read_text(),"broken")
+
+    def test_single_image_reference(self):
+        self.setup_project()
+        path=self.edit+"agent/"
+        state=dict(page="workspace_home",revision="demo",selection=["grid"],appearanceOnly=True,
+                   blocks=[dict(id="grid",type="fin-grid"),dict(id="unshared",type="fin-grid")])
+        image="data:image/jpeg;base64,"+base64.b64encode(b"\xff\xd8\xfftest\xff\xd9").decode()
+        mark=dict(box=[0,50,950,420],text="表头用这个颜色")
+        ref=dict(mode="style",target="grid",marks=[mark,dict(box=[200,500,500,1000],text="")])
+        req=dict(state=state,prompt="参考样图",mode="proposal",provider="api",confirmed=True,
+                 images=[image],imageReference=ref)
+        self.call(self.edit+"ai/config",dict(baseUrl="https://example.test/v1/responses",model="vision"))
+        def answer(change):
+            raw=json.dumps(dict(answer="供审核",changes=[change]))
+            return dict(output=[dict(type="message",content=[dict(type="output_text",text=raw)])])
+        with patch("server.ai_gateway.request_json") as send:
+            for change in [dict(images=[]),dict(images=[image,image]),dict(state=dict(state,appearanceOnly=False)),
+                           dict(state=dict(state,selection=[])),dict(imageReference=dict(ref,target="unshared")),
+                           dict(imageReference=dict(ref,mode="script")),dict(imageReference=dict(ref,marks=[mark]*9)),
+                           dict(imageReference=dict(ref,raw="private")),dict(imageReference=None),
+                           *[dict(imageReference=dict(ref,marks=[m])) for m in
+                             [None,dict(mark,path="/tmp/x"),dict(mark,text="token=private"),dict(mark,text="x"*241),
+                              dict(mark,text="https://name:private@example.org/"),dict(mark,colors=["red"]),
+                              dict(mark,colors=["#abcdef"]*5),
+                              dict(mark,box=[0,0,False,1]),dict(mark,box=[0,1,9,1]),dict(mark,box=[1,0,1001,50])]]]:
+                for endpoint in ("ask","task-prepare"):
+                    with self.assertRaises(ValueError,msg=str(change)):
+                        self.call(path+endpoint,dict(req,**change))
+            send.assert_not_called()
+            task=self.call(path+"task-prepare",dict(req,allowDelete=True,protect=False))
+            self.assertFalse(task["allowDelete"])
+            self.assertTrue(task["protect"])
+            content=json.loads(task["messages"][-1]["content"])
+            self.assertEqual(content["imageReference"],ref)
+            self.assertNotIn("unshared",json.dumps(content["canvas"]))
+            self.assertNotIn("base64",json.dumps(task))
+            self.assertNotIn("rename",content["catalog"]["operations"])
+            self.call(path+"task-cancel",dict(task=task["task"]))
+            send.assert_not_called()
+            allowed=dict(op="set_color",id="grid",region="head",channel="bg",color="#354261")
+            send.return_value=answer(allowed)
+            self.assertEqual(self.call(path+"ask",req)["changes"],[allowed])
+            sent=json.loads(send.call_args.args[0].data)["input"]
+            parts=sent[-1]["content"]
+            self.assertEqual(json.loads(parts[0]["text"])["imageReference"],ref)
+            self.assertEqual(parts[1:], [dict(type="input_image",image_url=image)])
+            rename=dict(op="rename",id="grid",title="改标题")
+            for bad in (rename,dict(allowed,id="unshared"),dict(op="delete_block",id="grid")):
+                send.return_value=answer(bad)
+                with self.assertRaises(ValueError):
+                    self.call(path+"ask",req)
+            edit=dict(req,state=dict(state,appearanceOnly=False),imageReference=dict(ref,mode="edit",marks=[]))
+            send.return_value=answer(rename)
+            self.assertEqual(self.call(path+"ask",edit)["changes"],[rename])
 
     def test_assistant(self):
         self.setup_project()
@@ -243,8 +1796,17 @@ class StudioTest(unittest.TestCase):
             self.call(prefix+"apply",dict(change,rawText="rate\nbad"),400)
             self.call(prefix+"apply",change)
             self.assertEqual(self.call(release+"/api/v1/datasources/ds_conn_quote/query",{})["rows"][0]["rate"],23)
+            live=self.call(release+"/api/v1/ledger/ds_conn_quote",{})["dataset"]
+            self.assertTrue(live["local"])
+            self.assertEqual(live["revision"],2)
+            inventory=self.call(release+"/api/v1/datasources")["datasources"]
+            self.assertEqual(next(d for d in inventory if d["id"]=="ds_conn_quote")["dataset"],live)
+            local=self.call(release+"/api/v1/flows/datasets")["datasets"][0]
+            self.assertFalse(local["ready"])
+            self.assertEqual(local["status"],live)
             self.assertEqual(store.query_datasource("ds_conn_quote")["rows"][0]["rate"],12)
             self.call(prefix+"restore",dict(draft,revision=2))
+            self.assertFalse(self.call(release+"/api/v1/ledger/ds_conn_quote",{})["dataset"].get("local"))
             self.assertFalse(self.call(prefix+"open",dict(id="quote"))["local"])
             self.assertEqual(self.call(release+"/api/v1/datasources/ds_conn_quote/query",{})["total"],int(version!=1))
             pkg=release+"/package"
@@ -316,6 +1878,112 @@ finally:
         for raw in ("price\nnan","price\n1\nx","price\n","missing\n1","price\n"+"3\n"*301):
             self.call(path,dict(plan=plan,rawText=raw),400)
         self.assertFalse(any(r["kind"]=="connector" for r in self.call(self.edit+"datasources")["datasources"]))
+
+
+
+    def test_admin_batch_and_jump_graph(self):
+        self.setup_project()
+        def admin(kind):
+            return dict(id="admin_"+kind,name=kind,systemPage=kind,blocks=[
+                dict(id="bar",type="toolbar",config=dict(controls=[])),
+                dict(id="grid",type="fin-grid",config=dict(dataSourceId="sys_"+kind))])
+        route=self.edit+"backend/admin-pages"
+        self.call(route,dict(pages=[admin("jobs")]),400)
+        self.call(route,dict(pages=[admin("jobs"),admin("sources")],confirmed=True))
+        self.call(route,dict(pages=[admin("interfaces"),admin("jobs")],confirmed=True),400)
+        self.assertNotIn("admin_interfaces",self.call(self.edit+"pages")["pages"])
+        jump=dict(id="detail",action="page:admin_jobs",sourceField="key",targetField="name",jumpTable="missing")
+        self.call(self.edit+"pages/home",dict(schema=dict(id="home",blocks=[
+            dict(id="bar",type="toolbar",config=dict(controls=[jump]))])))
+        report=self.call(self.edit+"backend/inspect")
+        self.assertIn("column",[p["reason"] for p in report["problems"]])
+        self.assertEqual([l["key"] for l in report["links"] if l["kind"]=="跨页"],["admin_jobs"])
+        self.call(self.run+"backend/admin-pages",dict(pages=[admin("interfaces")],confirmed=True),403)
+
+    def test_interface_switch_and_runtime(self):
+        self.setup_project()
+        self.call(self.edit+"plugins/install-example",dict(id="core_universal_analytics"))
+        ref="core_universal_analytics/summarize"
+        route=self.edit+"interfaces"
+        item=next(a for a in self.call(route)["items"] if a["id"]==ref)
+        request=dict(action=ref,enabled=False,version=item["version"],confirmed=True)
+        self.call(route,dict(request,confirmed=False),400)
+        self.call(route,dict(request,version="outdated"),400)
+        self.call(self.run+"interfaces",request,403)
+        self.call(route,request)
+        self.call(route,request,409)
+        self.assertNotIn(ref,self.call(self.edit+"flows")["services"])
+        action=self.run+"plugins/core_universal_analytics/actions/summarize"
+        execute=dict(payload=dict(dataSourceId="ds_projects"),confirmed=True)
+        self.call(action,execute,403)
+        self.call(self.base+"publish",dict(mode="template",confirm=True),201)
+        self.call(route,dict(request,enabled=True))
+        self.assertIn(ref,self.call(self.edit+"flows")["services"])
+        self.assertTrue(self.call(action,execute)["ok"])
+        with zipfile.ZipFile(io.BytesIO(self.call(self.base+"v1/package",dict(confirm=True)))) as z:
+            with tempfile.TemporaryDirectory() as root:
+                z.extractall(root)
+                env={k:v for k,v in os.environ.items() if not k.startswith(("CANVASDESK_","PYTHON"))}
+                env["CANVASDESK_DATA"]=str(Path(root)/"installed")
+                subprocess.run([sys.executable,"-E","-s","-B","-c","""
+import json
+from server.runtime import Runtime
+app=Runtime(0)
+try:
+    def post(route,data):
+        return app.route(None,"POST","/api/v1/"+route,json.dumps(data).encode())[0]
+    path="plugins/core_universal_analytics/actions/summarize"
+    request=dict(payload=dict(dataSourceId="ds_projects"),confirmed=True)
+    assert post(path,request)==403
+    entries=json.loads(app.route(None,"GET","/api/v1/interfaces",b"")[2])
+    item=next(a for a in entries["items"] if a["id"].endswith("/summarize"))
+    assert not item["enabled"]
+    assert post("interfaces",dict(action=item["id"],version=item["version"],enabled=True,confirmed=True))==200
+    assert post(path,request)==200
+finally:
+    app.close()
+"""],cwd=root,env=env,check=True,timeout=30)
+
+    def test_design_graph_and_template(self):
+        self.setup_project()
+        store=self.center.store("sqlite",self.pid)
+        plan=dict(format="json",path="private_path",fields=[dict(source="raw_input",key="amount",label="金额",type="number")])
+        for id in ("used","unused_fixture"):
+            store.save_connector_adapter(id,dict(name=id,adapterKind="mapped",adapterCode=json.dumps(plan),
+                confirmed=True,importRows=True,endpointUrl="https://private.example.invalid/source",
+                secretToken="SENSITIVE_SAMPLE",rawText='{"private_path":[{"raw_input":12345}]}'))
+        primary=dict(id="grid",type="fin-grid",config=dict(dataSourceId="ds_conn_used"))
+        view=dict(id="chart",type="chart-deck",config=dict(sources={"sale":"ds_conn_used","check":"md_missing"}))
+        for pid,blocks in (("first",[primary]),("second",[view])):
+            self.call(self.edit+"pages/"+pid,dict(schema=dict(id=pid,name=pid,blocks=blocks)))
+        report=self.call(self.edit+"backend/inspect")
+        self.assertEqual({l["page"] for l in report["links"] if l["key"]=="ds_conn_used"},{"first","second"})
+        self.assertIn("model",[p["reason"] for p in report["problems"]])
+        self.assertNotIn("private.example",str(report))
+        self.assertFalse(self.call(self.base+"publish/check",dict(mode="template"))["ok"])
+        with self.assertRaisesRegex(ProjectError,"找不到数据模型"):
+            self.call(self.base+"publish",dict(mode="template",confirm=True))
+        del view["config"]["sources"]["check"]
+        self.call(self.edit+"pages/second",dict(expectedVersion=1,schema=dict(id="second",name="second",blocks=[view])))
+        self.call(self.base+"publish",dict(mode="template",confirm=True),201)
+        path=self.base+"v1"
+        for k in ("data","internal","documents"):
+            with self.assertRaises(ProjectError):
+                self.call(path+"/package",{"confirm":True,k:True})
+        with zipfile.ZipFile(io.BytesIO(self.call(path+"/package",dict(confirm=True)))) as z:
+            self.assertFalse(any(n.startswith("data/") for n in z.namelist()))
+            raw=z.read("release.json").decode()
+            for marker in ("private.example","raw_input","private_path","unused_fixture","SENSITIVE_SAMPLE","credentialEnv"):
+                self.assertNotIn(marker,raw)
+            self.assertEqual([c["id"] for c in json.loads(raw)["connectors"]],["used"])
+        query="datasources/ds_conn_used/query"
+        self.assertEqual(self.call(path+"/api/v1/"+query,{})["rows"],[])
+        docs=path+"/api/v1/source-docs/"
+        form=dict(id="used",version="1.0.0",confirmed=True)
+        self.call(docs+"save",dict(form,files=[],note="字段设置",revision=0))
+        self.call(docs+"apply",dict(form,revision=1,plan=plan,rawText='{"private_path":[{"raw_input":91}]}'))
+        self.assertEqual(self.call(path+"/api/v1/"+query,{})["rows"][0]["amount"],91)
+        self.assertEqual(self.call(self.run+query,{})["rows"][0]["amount"],12345)
 
     def test_connector_release(self):
         self.exercise_connector("sqlite")
@@ -573,6 +2241,88 @@ finally:
         self.assertTrue(old["schedule"]["paused"])
 
 
+    def test_ledger_period_and_duplicates(self):
+        self.setup_project()
+        fields=[dict(key="day",label="日期",type="date"),dict(key="team",label="团队",type="text")]
+        mid=self.call(self.edit+"models",dict(name="服务",fields=fields,confirmed=True))["id"]
+        rows=[dict(day="2026-06-01",team=t) for t in ("Ab","b"," AB ","","")]
+        rows.append(dict(day="2025-06-01",team="b"))
+        self.call(self.run+"models/"+mid,dict(op="insert",rows=rows,revision=1,confirmed=True))
+        ledger=self.run+"ledger/"+mid
+        period=dict(field="day",year=2026,all=False)
+        opts=dict(size=1,duplicateKeys=["team"],period=period)
+        for page in range(1,6):
+            result=self.call(ledger,dict(opts,page=page))
+            self.assertEqual(result["total"],5)
+            self.assertEqual(result["periodCounts"],dict(n=6,yr=5))
+            row=result["rows"][0]
+            self.assertEqual(result["duplicates"]["team"],
+                             [row["id"]] if (row["team"] or "").strip().lower()=="ab" else [])
+        self.assertEqual(len(self.call(ledger+"/csv",opts).decode("utf-8-sig").splitlines()),6)
+        both=self.call(ledger,dict(opts,period=dict(period,all=True),size=10))
+        self.assertEqual(len(both["duplicates"]["team"]),4)
+        for invalid in (dict(duplicateKeys=["other"]),dict(period=dict(period,year=12)),
+                        dict(period=dict(period,field="other")),dict(period=dict(period,all=1))):
+            self.call(ledger,invalid,400)
+
+    def test_choice_paths_and_bounds(self):
+        self.setup_project()
+        fields=[dict(key=k,label=k,type="number" if k=="fee" else "text") for k in ("dept","item","fee")]
+        mid=self.call(self.edit+"models",dict(name="路径",fields=fields,confirmed=True))["id"]
+        rows=[dict(dept=a,item=b,fee=n) for a,b,n in (("甲","同名",0),("乙","同名",8),("甲","二",12),("乙","二",20))]
+        self.call(self.run+"models/"+mid,dict(op="insert",rows=rows,revision=1,confirmed=True))
+        url=self.run+"ledger/"+mid
+        path=dict(keys=["dept","item"])
+        bounds=dict(keys=["fee"],bounds=True)
+        pairs=dict(parent="dept",field="item",pairs=[["甲","同名"],["乙","二"]])
+        opts=dict(choiceSets=[path,bounds],searches=[pairs,dict(field="fee",minValue=0,maxValue=20)],size=1)
+        result=self.call(url,opts)
+        self.assertEqual((result["total"],len(result["rows"]),result["totals"]["fee"]["sum"]),(2,1,20))
+        self.assertEqual(len(result["choiceSets"][0]["values"]),4)
+        self.assertEqual(result["choiceSets"][1]["values"],[0,20])
+        self.assertEqual(len(self.call(url+"/csv",opts).decode("utf-8-sig").splitlines()),3)
+        self.assertEqual(self.call(url,dict(searches=[pairs,dict(field="fee",minValue=0,maxValue=0)]))["total"],1)
+        for bad in (dict(pairs,pairs=[]),dict(pairs,pairs=[["甲"]]),dict(pairs,parent="unknown"),
+                    dict(pairs,pairs=pairs["pairs"]*51),dict(field="fee",minValue=2,maxValue=1),
+                    dict(field="fee",maxValue=2),dict(field="fee",minValue=0,maxValue=True)):
+            self.call(url,dict(searches=[bad]),400)
+        for bad in ([dict(keys=["missing","dept"])],[dict(keys=["dept"],bounds=True)],[path]*17):
+            self.call(url,dict(choiceSets=bad),400)
+
+    def test_multi_filter_and_range(self):
+        self.setup_project()
+        fields=[dict(key='kind',label='类别',type='text'),dict(key='fee',label='金额',type='number')]
+        mid=self.call(self.edit+'models',dict(name='项目',fields=fields,confirmed=True))['id']
+        rows=[dict(kind=name,fee=i*10) for i,name in enumerate(('甲','乙','丙','甲','乙'))]
+        self.call(self.run+'models/'+mid,dict(op='insert',rows=rows,revision=1,confirmed=True))
+        ledger=self.run+'ledger/'+mid
+        opts=dict(searches=[dict(field='kind',values=['甲','乙']),dict(field='fee',minValue=20)],size=1)
+        self.assertEqual(self.call(ledger,opts)['total'],2)
+        self.assertEqual(self.call(ledger,opts)['totals']['fee']['sum'],70)
+        self.assertEqual(len(self.call(ledger+'/csv',opts).decode('utf-8-sig').splitlines()),3)
+        for bad in [dict(field='kind',values=[]),dict(field='other',values=['甲']),
+                    dict(field='fee',values=['bad']),dict(field='kind',minValue=2),dict(field='fee',minValue=False)]:
+            self.call(ledger,dict(searches=[bad]),400)
+
+    def test_ledger_range(self):
+        self.setup_project()
+        fields=[dict(key="day",label="日期",type="text"),dict(key="value",label="金额",type="number")]
+        mid=self.call(self.edit+"models",dict(name="日期测试",fields=fields,confirmed=True))["id"]
+        rows=[dict(day=f"2026-08-{i:02d}T23:59",value=i) for i in range(1,32)]
+        self.call(self.run+"models/"+mid,dict(op="insert",rows=rows,revision=1,confirmed=True))
+        ledger=self.run+"ledger/"+mid
+        def query(start,end,field="day",status=200):
+            return self.call(ledger,dict(searches=[{"field":field,"from":start,"to":end}],size=10),status)
+        result=query("2026-08-03","2026-08-28")
+        self.assertEqual(result["total"],26)
+        self.assertEqual(result["totals"]["value"]["sum"],sum(range(3,29)))
+        self.assertEqual(query("2026-08-18","2026-08-18")["total"],1)
+        self.assertEqual(query("2026-09-01","2026-09-30")["total"],0)
+        query("2026-08-31","2026-08-01",status=400)
+        query("2026-02-30","2026-08-01",status=400)
+        for field in ("","missing","value"):
+            query("2026-08-01","2026-08-31",field,400)
+
     def test_ledger_sqlite(self):
         self.exercise("sqlite")
 
@@ -601,6 +2351,19 @@ finally:
         self.assertEqual(data["totals"]["value"]["sum"],sum(values))
         self.assertEqual(data["rows"][0]["value"],values[20])
         self.assertEqual(len(data["facets"]["name"]),3)
+        rank=dict(groupBy="name",metricField="value",agg="sum")
+        stats=[rank,dict(rank,agg="avg"),dict(groupBy="name",agg="count")]
+        summary=self.call(ledger,dict(opts,rankings=stats))
+        self.assertEqual(summary["rows"],data["rows"])
+        for ranking,v in zip(summary["rankings"],[sum(values),sum(values)/len(values),len(values)]):
+            self.assertEqual(ranking["entries"],[["组1",v]])
+        all_rows=self.call(ledger,dict(size=1,page=5,rankings=stats))
+        self.assertEqual(len(all_rows["rankings"][0]["entries"]),3)
+        self.assertEqual(sum(v for _,v in all_rows["rankings"][0]["entries"]),sum(range(n)))
+        self.assertEqual(self.call(ledger,dict(kw="不存在",rankings=stats))["rankings"][0]["entries"],[])
+        for invalid in ([dict(rank,agg="median")],[dict(rank,groupBy="none")],[dict(rank,metricField="name")],
+                        [dict(rank,metricField=[])],[rank]*9,{},[None]):
+            self.call(ledger,dict(rankings=invalid),400)
         csv=self.call(ledger+"/csv",opts).decode("utf-8-sig").splitlines()
         self.assertEqual(len(csv),len(values)+1)
         with zipfile.ZipFile(io.BytesIO(self.call(ledger+"/xlsx",opts))) as doc:
@@ -645,8 +2408,8 @@ finally:
             assets = self.call(v+"/api/v1/assets")["assets"]
             self.assertEqual(next(a for a in assets if a["id"]=="wa_demo")["payload"],preset["payload"])
             spec=self.call(v+"/api/v1/flows")["flows"][0]
-            self.assertEqual((spec["id"],spec["seconds"]),(timer,3600 if mode=="link" else 0))
-            self.assertEqual(len(self.call(v+"/api/v1/flows")["runs"]),int(mode=="link"))
+            self.assertEqual((spec["id"],spec["seconds"]),(timer,0))
+            self.assertEqual(len(self.call(v+"/api/v1/flows")["runs"]),0)
             res=self.call(v+"/api/v1/ledger/"+mid,{})
             self.assertEqual(res["total"],0 if mode=="clean" else n)
             self.assertEqual(len(res["columns"]),3)
@@ -662,6 +2425,184 @@ finally:
 
     def flow(self, nodes, **kw):
         return self.call(self.edit+"flows",dict(name="试算",nodes=nodes,confirmed=True,**kw))["id"]
+
+    def test_backend_studio(self):
+        self.setup_project()
+        api=self.edit+"backend/"
+        save=dict(name="独立积木",code='def handle(payload, ctx):\n    return {"value": payload["x"] * 2}',confirmed=True)
+        self.call(self.run+"backend/inspect",status=403)
+        self.call(api+"save",dict(save,confirmed=False),400)
+        self.call(api+"save",dict(save,code='not a handler'),400)
+        a=self.call(api+"save",save)
+        b=self.call(api+"save",dict(save,id=a["id"],code=save["code"].replace("* 2","* 3")))
+        self.assertNotEqual(a["action"],b["action"])
+        self.call(api+"save",dict(save,id=a["id"]),400)
+        self.assertNotIn("独立积木",str(self.call(self.run+"assets")))
+        fid=self.flow([dict(type="code",action=a["action"]),dict(type="formula",key="ratio",expr="[value]/[x]")],defaults={"x":4})
+        path=self.run+"flows/"+fid+"/run"
+        self.call(path,dict(confirmed=True,revision=1,input={"x":4}))
+        r=self.call(self.run+"flows")["runs"][0]
+        self.assertEqual(r["fields"]["value"],8)
+        self.call(path,dict(confirmed=True,revision=1,input={"x":0,"confidential":"not-a-prompt"}))
+        report=self.call(api+"inspect")
+        self.assertEqual(len(report["codes"]),2)
+        self.assertEqual(report["links"][0]["key"],a["action"])
+        self.assertIn("zero",[p["reason"] for p in report["problems"]])
+        with patch("server.model_client.reply",return_value="建议核对分母") as model:
+            self.call(api+"diagnose",dict(provider="cli"),400)
+            model.assert_not_called()
+            self.call(api+"diagnose",dict(provider="cli",confirmed=True))
+            sent=str(model.call_args.args[2])
+            self.assertNotIn("not-a-prompt",sent)
+            self.assertNotIn("payload",sent)
+            self.assertIn("zero",sent)
+        self.assertEqual(len(self.call(self.run+"flows")["runs"]),2)
+
+    def test_backend_simulate(self):
+        self.setup_project()
+        api=self.edit+"backend/"
+        nodes=[dict(type="formula",expr="[n]/[d]",key="r"),dict(type="approval"),dict(type="log")]
+        defaults={"n":20,"d":4,"private":"NOT_SHARED"}
+        body=dict(confirmed=True,draft=dict(name="分式",nodes=nodes,defaults=defaults))
+        res=self.call(api+"simulate",body)
+        self.assertEqual((res["status"],res["fields"]["r"]),("stopped",5))
+        self.assertEqual(self.call(api+"simulate",dict(body,step=1))["status"],"done")
+        self.assertEqual(self.call(api+"simulate",dict(body,input={"d":0}))["status"],"failed")
+        self.assertFalse(self.call(self.edit+"flows")["runs"])
+        self.assertFalse(self.call(self.edit+"flows")["flows"])
+        fid=self.flow(nodes,defaults=defaults)
+        recipe=self.call(api+"export",dict(confirmed=True,id=fid,revision=1))
+        self.assertNotIn("NOT_SHARED",str(recipe))
+        self.assertEqual(recipe["inputs"],list(defaults))
+        self.setup_project()
+        self.flow(recipe["nodes"],recipe={"id":fid,"version":1},defaults={"n":1,"d":2})
+        self.assertEqual(self.call(self.edit+"flows")["flows"][0]["recipe"]["id"],fid)
+        self.call(self.run+"backend/simulate",body,403)
+
+    def test_graph_data_edges(self):
+        self.setup_project()
+        api=self.edit+"flows"
+        table=self.call(self.edit+"models",dict(name="结果表",confirmed=True,fields=[
+            dict(key="amount",label="数量",type="number",required=True)]))["id"]
+        read=dict(type="summary",source=table,key="已有")
+        gate=dict(type="condition",expr="[已有] < 1",skip=0)
+        write=dict(type="record",source=table,revision=1,inputs={"amount":"本次数量"})
+        spec=dict(name="条件写入",confirmed=True,nodes=[read,gate,write],defaults={"本次数量":0})
+        fid=self.call(api,spec)["id"]
+        self.call(self.run+"flows",spec,403)
+        self.call(api,dict(spec,nodes=[dict(read,column="unknown")]),400)
+        self.call(api,dict(spec,nodes=[dict(write,inputs={"other":"本次数量"})]),400)
+        self.call(api,dict(spec,schedule=dict(kind="interval",seconds=60)),400)
+        self.call(api,dict(spec,id=fid,revision=1,expectedSchedule=dict(kind="daily",at="08:00")),400)
+        self.call(api,dict(spec,id=fid,revision=0,expectedSchedule=dict(kind="manual")),400)
+        self.call(api,dict(spec,id=fid,revision=1,nodes=[dict(write,revision=0)],expectedSchedule=dict(kind="manual")),400)
+        package=self.call(self.edit+"backend/export",dict(id=fid,revision=1,confirmed=True))
+        self.assertNotIn(table,str(package))
+        self.assertEqual(package["nodes"][-1]["inputs"],write["inputs"])
+        check=self.call(self.edit+"backend/inspect")
+        self.assertEqual(check["flowVersions"][fid],1)
+        self.assertEqual([(l["step"],l["write"]) for l in check["links"] if l.get("flow")==fid],[(1,False),(3,True)])
+        path=self.run+"flows/"+fid+"/run"
+        payload=dict(confirmed=True,revision=1,input={"本次数量":8,"amount":999})
+        self.call(path,dict(payload,confirmed=False),400)
+        self.assertEqual(self.call(path,payload)["state"],"done")
+        self.assertEqual(self.call(path,payload)["steps"][-1]["jump"],"结束")
+        rows=self.call(self.run+"ledger/"+table,{})
+        self.assertEqual((rows["total"],rows["rows"][0]["amount"]),(1,8))
+        missing=self.flow([write])
+        self.assertEqual(self.call(self.run+"flows/"+missing+"/run",dict(confirmed=True,revision=1))["state"],"failed")
+        self.assertEqual(self.call(self.run+"ledger/"+table,{})["total"],1)
+
+    def test_backend_events(self):
+        self.exercise_events("sqlite")
+
+    @unittest.skipUnless(os.getenv("CANVASDESK_TEST_PG"),"disposable PostgreSQL only")
+    def test_backend_events_pg(self):
+        self.exercise_events("postgresql")
+
+    def exercise_events(self,engine):
+        import time
+        from server import flows
+        self.setup_project(engine)
+        store=self.center.stores[self.pid]
+        source=self.flow([dict(type="log")])
+        event=dict(kind="event",after=source)
+        action=self.call(self.edit+"backend/save",dict(name="值",confirmed=True,
+            code='def handle(payload, ctx):\n    return {"ok": 1}'))["action"]
+        good=self.flow([dict(type="code",action=action)],schedule=event)
+        bad=self.flow([dict(type="formula",key="rate",expr="1/0")],schedule=event)
+        tail=self.flow([dict(type="log")],schedule=dict(kind="event",after=good))
+        skipped=self.flow([dict(type="log")],schedule=dict(kind="event",after=bad))
+        for parent in (source,tail,"a"*20):
+            self.call(self.edit+"flows",dict(id=source,revision=1,name="错误触发",nodes=[dict(type="log")],
+                                           confirmed=True,schedule=dict(kind="event",after=parent)),400)
+        self.call(self.edit+"flows",dict(name="拒绝外发",nodes=[dict(type="ai")],confirmed=True,schedule=event),400)
+        self.assertEqual(flows.tick(store),0)
+        self.assertEqual(self.call(self.base+"edit/health")["issues"],[])
+        self.center.stop_timers.set()
+        self.center.timers.join()
+        for i in range(3):
+            for _ in range(2):
+                self.call(self.run+"flows/"+source+"/run",dict(confirmed=True,revision=1,input={"doNotPass":42}))
+            self.assertEqual(flows.tick(store,time.time()+1),2)
+            self.assertEqual(flows.tick(store,time.time()+1),1)
+            self.assertEqual(flows.tick(store,time.time()+1),0)
+        result=self.call(self.run+"flows")
+        self.assertEqual([r["fields"] for r in result["runs"] if r["flowId"]==tail],[{}]*3)
+        self.assertFalse(any(r["flowId"]==skipped for r in result["runs"]))
+        self.assertEqual([r["fields"] for r in result["runs"] if r["flowId"]==good],[{"ok":1}]*3)
+        self.assertTrue(next(f for f in result["flows"] if f["id"]==bad)["schedule"]["paused"])
+        self.assertIn("paused",[i["reason"] for i in self.call(self.base+"edit/health")["issues"]])
+        diag=self.call(self.run+"flows/diagnostics")
+        self.assertTrue(next(f for f in diag["flows"] if f["id"]==bad)["issues"])
+        self.assertNotIn("doNotPass",str(diag))
+        failed=next(f for f in result["flows"] if f["id"]==bad)
+        self.call(self.edit+"flows",dict(failed,confirmed=True,expectedSchedule=failed["schedule"]))
+        actual=next(f for f in self.call(self.run+"flows")["flows"] if f["id"]==bad)
+        self.assertEqual(actual["schedule"],failed["schedule"])
+
+    def test_project_block_release(self):
+        self.setup_project()
+        code='def handle(payload, ctx):\n    return {"result":payload["x"]*2}'
+        block=self.call(self.edit+"backend/save",dict(code=code,name="计算",confirmed=True))
+        self.call(self.edit+"backend/save",dict(code=code,name="UNUSED-BACKEND-CODE",confirmed=True))
+        source=self.flow([dict(type="log")])
+        node=dict(type="code",action=block["action"])
+        job=self.flow([node],defaults={"x":7},schedule=dict(kind="event",after=source))
+        for version,mode in enumerate(("clean","copy","link"),1):
+            self.call(self.base+"publish",dict(mode=mode,confirm=True),201)
+            base=self.base+"v"+str(version)
+            with tempfile.TemporaryDirectory() as root:
+                buf=self.call(base+"/package",dict(confirm=True))
+                with zipfile.ZipFile(io.BytesIO(buf)) as z:
+                    self.assertNotIn("server/backend_studio.py",z.namelist())
+                    self.assertFalse(any(r["name"]=="UNUSED-BACKEND-CODE" for r in json.loads(z.read("release.json"))["config"]["cd_assets"]))
+                    z.extractall(root)
+                if mode=="link":
+                    continue
+                subprocess.run([sys.executable,"-E","-s","-B","-c","""
+from server.runtime import Runtime
+from server import flows
+import sys,json,time
+app=Runtime(0)
+try:
+    app.stop_timers.set()
+    app.timers.join()
+    def call(path="",data=None):
+        status,_,msg=app.route(None,"POST" if data else "GET","/api/v1/flows"+path,json.dumps(data).encode())
+        assert status==200, msg[:160]
+        return json.loads(msg)
+    assert all(f["schedule"]["kind"]=="manual" for f in call()["flows"])
+    source,job=sys.argv[1:]
+    call("/"+job+"/schedule",dict(confirmed=True,revision=1,schedule=dict(kind="event",after=source)))
+    call("/"+source+"/run",dict(confirmed=True,revision=1))
+    assert flows.tick(app.store,time.time()+1)==1
+    assert next(r for r in call()["runs"] if r["trigger"]=="event")["fields"]["result"]==14
+    assert call("/diagnostics")["owner"]=="runtime"
+finally:
+    app.close()
+""",source,job],cwd=root,check=True,timeout=30,
+                    env={k:v for k,v in os.environ.items() if not k.startswith(("CANVASDESK_","PYTHON"))})
 
     def test_system_services(self):
         self.exercise_policy("sqlite")
@@ -722,7 +2663,10 @@ finally:
         self.call(ledger+"/csv",{},403,cookie=peer)
         self.assertEqual(self.call(ledger,{},cookie=peer)["total"],0)
         self.assertEqual(self.call(self.run+"models",cookie=worker)["models"][0]["rowCount"],1)
-        found=self.call(ledger,{"facets":["book"]},cookie=worker)
+        rank=[dict(groupBy="book",metricField="value",agg="sum")]
+        found=self.call(ledger,{"facets":["book"],"rankings":rank},cookie=worker)
+        self.assertEqual(found["rankings"][0]["entries"],[["PA",12]])
+        self.assertEqual(self.call(ledger,{"rankings":rank},cookie=peer)["rankings"][0]["entries"],[])
         self.assertEqual(found["total"],1)
         self.assertEqual(found["totals"]["value"]["sum"],12)
         self.assertEqual(found["facets"]["book"],["PA"])
@@ -770,9 +2714,18 @@ finally:
         self.call(member,dict(form,login="复核",job="独立复核"),cookie=auth)
         writer=session(self.run+"team/login",login="经办")
         checker=session(self.run+"team/login",login="复核")
+        directory=self.base+"edit/directory"
+        self.call(directory,status=401)
+        self.call(directory,status=403,cookie=writer)
+        self.call(directory,cookie=auth)
+        self.call(self.base+"edit/health",status=401)
+        self.call(self.base+"edit/health",status=403,cookie=writer)
+        self.assertTrue(self.call(self.base+"edit/health",cookie=auth)["team"])
         self.call(self.run+"flows/"+"a"*20+"/schedule",dict(confirmed=True),403,cookie=writer)
         for verb in ("open","save","suggest","apply","restore","preview","extract"):
             self.call(self.run+"source-docs/"+verb,dict(id="conn_csv_paste_demo"),403,cookie=writer)
+        self.call(self.run+"interfaces",status=403,cookie=writer)
+        self.call(self.run+"interfaces",dict(confirmed=True),403,cookie=writer)
         self.call(self.run+"team/member",form,403,cookie=writer)
         self.call(self.run+"team/events",status=403,cookie=writer)
         self.call(self.edit+"pages",status=403,cookie=writer)
@@ -891,6 +2844,8 @@ finally:
         self.assertEqual(runs["field_stats"]["total"],667)
         self.assertEqual(runs["check_required"]["missingNames"],"日期")
         self.assertTrue(runs["compare_values"]["withinTolerance"])
+        self.assertTrue({"generate","summarize","field_stats","compare_values","check_required",
+                         "render_text","list_adapters","run_adapter"}.issubset(runs))
         self.assertEqual(runs["run_adapter"]["committedCount"],0)
         self.assertNotIn("base64",runs["generate"])
         from server.ledger import field_stats

@@ -1,23 +1,39 @@
 """Frozen desktop host and stdio tools. Only the native parent starts the UI."""
+from contextlib import redirect_stderr
 from pathlib import Path
+import json
+import sqlite3
 import os
 import sys
 import threading
 
+from desktop.storage import StorageError, open_store
+from desktop.data_manager import manage
 from server import agent, projects, tasks
 
 
 def desktop(root):
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if getattr(sys,"frozen",False):
+        version = (Path(sys._MEIPASS)/"desktop-version.txt").read_text(encoding="utf-8")
+    else:
+        version = json.loads(Path(__file__).with_name("tauri.conf.json").read_text("utf-8"))["version"]
+    with open_store(root, version) as (root, ready):
+        with (root/"desktop.log").open("w", encoding="utf-8") as log, redirect_stderr(log):
+            serve(root, ready)
+
+
+def serve(root, ready):
     port_file = root/"port.txt"
-    port = int(port_file.read_text()) if port_file.is_file() else 28620
+    port = int(port_file.read_text()) if port_file.is_file() else (0 if "--desktop-preview" in sys.argv else 28620)
     try:
         app = projects.ProjectCenter(root,port,os.getenv("CANVASDESK_PROJECT_PG",""))
     except OSError as exc:
         if exc.errno not in (48,98,10048):
             raise
         app = projects.ProjectCenter(root,0,os.getenv("CANVASDESK_PROJECT_PG",""))
+    app.desktop = True
     port_file.write_text(str(app.main.server_port))
+    ready()
     # EOF also tears down the backend if the desktop exits unexpectedly.
     def watch():
         for line in sys.stdin.buffer:
@@ -32,11 +48,29 @@ def desktop(root):
 
 
 if __name__=="__main__":
-    if sys.argv[1:]==["--compute"]:
+    if sys.argv[1:]==["--check-model-client"]:
+        # Offline build check. Fail the build if the frozen HTTPS client cannot initialize.
+        import ssl
+        ssl.create_default_context()
+    elif sys.argv[1:]==["--compute"]:
         tasks.compute()
+    elif len(sys.argv)==3 and sys.argv[1]=="--storage":
+        try:
+            result = manage(Path(sys.argv[2]),json.load(sys.stdin.buffer))
+        except StorageError as exc:
+            result = {"error":str(exc)}
+        except (OSError,sqlite3.Error,ValueError,TypeError,KeyError):
+            result = {"error":"操作未完成，请检查存档、磁盘空间和文件夹权限。"}
+        sys.stdout.buffer.write(json.dumps(result).encode("utf-8"))
     elif len(sys.argv)==3 and sys.argv[1]=="--mcp":
         agent.serve(Path(sys.argv[2]))
-    elif len(sys.argv)==3 and sys.argv[1]=="--desktop":
-        desktop(Path(sys.argv[2]))
+    elif len(sys.argv)==3 and sys.argv[1] in ("--desktop","--desktop-preview"):
+        try:
+            desktop(Path(sys.argv[2]))
+        except (StorageError, OSError, sqlite3.Error, ValueError) as exc:
+            message = str(exc) if isinstance(exc,StorageError) else "无法打开项目存档，请检查数据库、备份空间和目录权限。"
+            sys.stdout.buffer.write(("!"+message+"\n").encode("utf-8"))
+            sys.stdout.buffer.flush()
+            sys.exit(1)
     else:
         sys.exit("Use CanvasDesk or --mcp SESSION")

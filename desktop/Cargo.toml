@@ -1,14 +1,18 @@
 [package]
 name = "canvasdesk"
-version = "0.8.1"
+version = "0.9.44"
 edition = "2021"
+
+[features]
+preview = []
 
 [build-dependencies]
 cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "custom-protocol"] }
 tauri-plugin-single-instance = "2"
 
 [profile.release]

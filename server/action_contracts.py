@@ -8,21 +8,27 @@ import re
 from .registry import ROOT_DIR, is_private_pack, sha256_bytes
 
 
+def library_asset(store, name):
+    """Read only from the verified project snapshot when pinned, including for linked releases."""
+    files = getattr(store, "library_files", None)
+    if files is not None:
+        return files.get(name, "").encode()
+    root = ROOT_DIR / "extensions"
+    path = root / name
+    return path.read_bytes() if path.parent == root and path.is_file() and not path.is_symlink() else b""
+
+
 def catalog(store, records=None):
     """Only advertise reviewed contracts matching the enabled installation, never user-supplied descriptions."""
     if records is None:
         records = store.list_plugins()
     enabled = {r["id"]:r for r in records if r and r["enabled"] and not r["locallyModified"]}
-    root = ROOT_DIR / "extensions"
-    manifest = root / "registry.json"
     result = {}
-    if not enabled or not manifest.is_file():
+    manifest = library_asset(store, "registry.json")
+    if not enabled or not manifest:
         return result
-    for part in json.loads(manifest.read_bytes())["runtime"]["catalogs"]:
-        path = root / part["file"]
-        if path.parent != root or not path.is_file() or path.is_symlink():
-            continue
-        raw = path.read_bytes()
+    for part in json.loads(manifest)["runtime"]["catalogs"]:
+        raw = library_asset(store, part["file"])
         if sha256_bytes(raw) != part["sha256"]:
             continue
         registry = json.loads(raw)
@@ -34,10 +40,7 @@ def catalog(store, records=None):
                 if not is_private_pack(store, record):
                     continue
             else:
-                asset = root / item["file"]
-                if asset.parent != root or asset.is_symlink() or not asset.is_file():
-                    continue
-                pack = asset.read_bytes()
+                pack = library_asset(store, item["file"])
                 if (record["installedSha256"] != item["sha256"] or sha256_bytes(pack) != item["sha256"]
                         or json.loads(pack) != record["pack"]):
                     continue
