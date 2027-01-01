@@ -11,6 +11,7 @@ from desktop.storage import StorageError, open_store
 from desktop.data_manager import manage
 from desktop import client_update
 from server import agent, projects, tasks
+from server.local_library import Shelf
 
 
 def desktop(root):
@@ -23,15 +24,42 @@ def desktop(root):
             serve(root, ready)
 
 
+def previous_libraries(base, mac):
+    # The automatic updater retains its predecessor, as does the old manual Mac installer.
+    if mac:
+        for app in (base/client_update.BACK/"CanvasDesk.app", base/"CanvasDesk 回退版.app"):
+            if not app.is_symlink() and app.resolve() == app:
+                yield app/"Contents/Resources/engine/_internal/extensions"
+    else:
+        yield base/client_update.BACK/"engine/_internal/extensions"
+
+
+def profile_library(root):
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        candidates = ()
+        if "--desktop-preview" not in sys.argv:
+            try:
+                candidates = previous_libraries(client_update.base_dir(), client_update.MAC)
+            except StorageError:
+                pass
+        return Shelf(root).migrate(candidates)
+    except (ValueError, TypeError, KeyError, OSError):
+        print("进阶库迁移或核验失败，已保留原文件。请在附属组件管理中导入完整签名库。",file=sys.stderr)
+        return {}
+
+
 def serve(root, ready):
+    library = profile_library(root)
     port_file = root/"port.txt"
     port = int(port_file.read_text()) if port_file.is_file() else (0 if "--desktop-preview" in sys.argv else 28620)
     try:
-        app = projects.ProjectCenter(root,port,os.getenv("CANVASDESK_PROJECT_PG",""))
+        app = projects.ProjectCenter(root,port,os.getenv("CANVASDESK_PROJECT_PG",""),local_files=library)
     except OSError as exc:
         if exc.errno not in (48,98,10048):
             raise
-        app = projects.ProjectCenter(root,0,os.getenv("CANVASDESK_PROJECT_PG",""))
+        app = projects.ProjectCenter(root,0,os.getenv("CANVASDESK_PROJECT_PG",""),local_files=library)
     app.desktop = True
     port_file.write_text(str(app.main.server_port))
     ready()

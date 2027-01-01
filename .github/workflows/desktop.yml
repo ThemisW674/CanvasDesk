@@ -63,9 +63,8 @@ jobs:
                       rel = name[len(prefix):]
                       if rel != "docs/learn.html" and rel.startswith(("extensions/", "server/", "scripts/runtime/", "templates/", "prototypes/", "docs/")):
                           assert rel in tracked and z.read(name) == pathlib.Path(rel).read_bytes(), rel
-              registry = json.loads(z.read(prefix + "extensions/registry.json"))["runtime"]
-              for name, expected in registry["hashes"].items():
-                  assert hashlib.sha256(z.read(prefix + "extensions/" + name)).hexdigest() == expected, name
+              assert not any(n.startswith(prefix + "extensions/") for n in z.namelist())
+              assert z.read(prefix + "server/model_rules.py") == pathlib.Path("server/model_rules.py").read_bytes()
           host, = dist.rglob("canvasdesk-host.exe" if win else "canvasdesk-host")
           # Check the distributed host without CI-specific TLS overrides.
           import os

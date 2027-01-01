@@ -41,7 +41,7 @@ def restore_checks(store, db):
     if store.engine == "sqlite":
         row = db.execute("SELECT payload_json FROM cd_assets WHERE id='_model_checks_v1'").fetchone()
         if row:
-            from extensions.model_rules import install
+            from server.model_rules import install
             install(db, json.loads(row[0])["rules"])
 
 

@@ -220,7 +220,7 @@ class Host:
             if view != "edit" or "admin" not in who["permissions"] or method not in ("GET", "POST"):
                 return _json_response(403, {"error": "仅搭建页管理员可配置写入校验。"})
             try:
-                from extensions.model_rules import configure
+                from server.model_rules import configure
                 value = configure(store, actor, json.loads(body) if method == "POST" else None)
                 return _json_response(200, value)
             except ImportError:

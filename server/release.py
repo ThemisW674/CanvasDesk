@@ -38,7 +38,10 @@ def package(project, release, store, options, documents=None):
         pinned = json.loads(release.get("block_library") or "{}").get("current")
         if pinned:
             from .registry import verify_library
-            if internal:
+            if pinned.get("repo") == "local/profile":
+                if not internal:
+                    raise ProjectError("此版本挂载了本机独立库。仅内部导出可包含本机组件，请确认范围。")
+            elif internal:
                 raise ProjectError("公开进阶库与内部组件不能混合打包。")
             verify_library(pinned["files"])
             manifest["frozenPlugins"] = True
@@ -75,7 +78,7 @@ def package(project, release, store, options, documents=None):
                     rows = [row for row in rows if row["category"] not in EDITOR_ASSETS
                             and (row["category"]!="backend_code" or row["id"] in keep)]
                     if any(row["category"] == "model_checks" for row in rows):
-                        z.write(ext / "model_rules.py", "extensions/model_rules.py")
+                        z.write(ROOT_DIR / "server/model_rules.py", "server/model_rules.py")
                 if table == "cd_plugins":
                     if pinned:
                         rows = json.loads(release["block_library"])["plugins"]

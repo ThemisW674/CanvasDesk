@@ -48,18 +48,18 @@ def assets(target):
     library=ROOT/"templates"/"showcase.json"
     if library.is_file() and not library.is_symlink():
         files.append("templates/showcase.json")
-    if (ROOT/"extensions/model_rules.py").is_symlink():
-        raise ValueError("Unexpected external asset")
-    files.append("extensions/model_rules.py")
+    # Only host code is executable here. A signed browser library lives in the profile.
+    if os.environ.get("CANVASDESK_DESKTOP_LIBRARY"):
+        raise ValueError("桌面包只包含主程序。请在附属组件管理中导入签名库。")
+    files.append("server/model_rules.py")
     if __package__:
         from .guide import write_guide
     else:
         from guide import write_guide
     write_guide(ROOT, target/"docs/learn.html", CONFIG["version"])
     (target/"desktop-version.txt").write_text(CONFIG["version"], encoding="utf-8")
-    public = os.environ.get("CANVASDESK_PUBLIC_RELEASE") == "1" and not PREVIEW and not os.environ.get("CANVASDESK_DESKTOP_LIBRARY")
+    public = os.environ.get("CANVASDESK_PUBLIC_RELEASE") == "1" and not PREVIEW
     (target/"desktop-channel.txt").write_text("public" if public else "custom", encoding="ascii")
-    copy_library(target)
     # Resolve the optional public CDN path before distribution. No secrets or repository URLs.
     repo = os.environ.get("CANVASDESK_BLOCKS_REPO", "ThemisW674/CanvasDesk-Blocks")
     if repo:
@@ -77,42 +77,6 @@ def assets(target):
         dest=target/rel
         dest.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(ROOT/rel,dest)
-
-
-def copy_library(target):
-    dest=target/"extensions"
-    dest.mkdir(parents=True,exist_ok=True)
-    override=os.environ.get("CANVASDESK_DESKTOP_LIBRARY")
-    if override:
-        # Validate and write the same bytes. The optional library cannot supply backend code.
-        sys.path.insert(0,str(ROOT))
-        try:
-            from server.registry import verify_library
-        finally:
-            sys.path.pop(0)
-        entries={}
-        for path in Path(override).iterdir():
-            if path.name.startswith("."):
-                continue
-            if path.is_symlink() or not path.is_file() or path.stat().st_size>2*1024*1024:
-                raise ValueError("Unexpected library entry")
-            entries[path.name]=path.read_bytes().decode("utf-8")
-        verify_library(entries)
-        for name,text in entries.items():
-            (dest/name).write_bytes(text.encode("utf-8"))
-        return
-    ext=ROOT/"extensions"
-    manifest=json.loads((ext/"registry.json").read_text("utf-8"))["runtime"]
-    names=["registry.json","runtime.sig",*manifest["hashes"]]
-    for catalog in manifest["catalogs"]:
-        if catalog.get("optional"):
-            continue
-        names.append(catalog["file"])
-        names.extend(i["file"] for i in json.loads((ext/catalog["file"]).read_text("utf-8"))["items"] if i.get("file"))
-    for name in names:
-        if Path(name).name!=name or name.startswith("private") or (ext/name).is_symlink():
-            raise ValueError("Unexpected external asset")
-        shutil.copyfile(ext/name,dest/name)
 
 
 def package():

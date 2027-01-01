@@ -20,6 +20,7 @@ from server.agent import AgentBridge, SERIES_CHARTS, plain, property_spec, valid
 from server.ai_gateway import design_book
 from server import version_notes, designs, design_hub, public_resources, community_outbox
 from server.registry import library_files, is_private_pack, verify_library, enable_pinned_pack
+from server.local_library import Shelf
 from server.app import _json_response
 from server.db import CanvasStore, EDITOR_ASSETS, ROOT_DIR, utc_now_iso, valid_feedback
 
@@ -129,9 +130,20 @@ def application_json(app):
     return json.dumps(app, ensure_ascii=False)
 
 
-def publication_library(row, pages, template):
+def project_library(row, local_files):
+    state = json.loads(row["block_library"] or "{}")
+    if state.get("current"):
+        return state["current"]
+    if (local_files and not state.get("disabled") and
+            json.loads(row["application"] or "{}").get("localLibrary") is True):
+        return {"repo": "local/profile", "files": local_files}
+
+
+def publication_library(row, pages, template, local_files=None):
     """Lock signed display components even when the desktop mount is browser-local."""
-    pinned = json.loads(row["block_library"] or "{}").get("current")
+    pinned = project_library(row, local_files)
+    if pinned and pinned["repo"] == "local/profile" and template:
+        raise ProjectError("本机独立库不能随公开模板导出。请切换到通用库或移除依赖。")
     blocks, charts = [], []
     for page in pages.values():
         for block in page.get("blocks", []):
@@ -145,6 +157,8 @@ def publication_library(row, pages, template):
         if pinned:
             verify_library(pinned.get("files"))
         return pinned
+    if not pinned and local_files is not None:
+        raise ProjectError("请在附属组件管理中挂载所需版本后再发布。")
     files = pinned["files"] if pinned else library_files()
     manifest = json.loads(files["registry.json"])
     capabilities = manifest.get("capabilities", {})
@@ -204,8 +218,12 @@ def transfer(source, target, include_data, definitions):
 
 
 class ProjectCenter(Host):
-    def __init__(self, directory, port=28600, pg_url=""):
+    def __init__(self, directory, port=28600, pg_url="", *, local_files=None):
         self.root = Path(directory)
+        self.shelf = Shelf(self.root)
+        self.local_files = local_files  # None allows a development source tree, {} means a clean desktop.
+        if local_files:
+            verify_library(local_files)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.directory = access.Directory(self.root)
         self.catalog = self.root / "catalog.db"
@@ -287,9 +305,9 @@ class ProjectCenter(Host):
                 flows.initialize(self.stores[key])
                 if not create:
                     with closing(self.connect()) as db:
-                        row = db.execute("SELECT block_library FROM projects WHERE id=?", (key,)).fetchone()
-                    if row and row[0]:
-                        self.stores[key].library_files = (json.loads(row[0]).get("current") or {}).get("files")
+                        row = db.execute("SELECT block_library, application FROM projects WHERE id=?", (key,)).fetchone()
+                    if row:
+                        self.stores[key].library_files = (project_library(row, self.local_files) or {}).get("files")
             except Exception as exc:
                 self.stores.pop(key, None)
                 raise ProjectError("数据库无法打开，请检查驱动、连接和独立模式创建权限。") from exc
@@ -506,6 +524,8 @@ class ProjectCenter(Host):
                 raise ProjectError("该端口不可用，请更换或使用共享端口。") from exc
         try:
             store = self.store(engine, pid, True, item is None and data.get("demo") is True)
+            if self.local_files and initial.get("localLibrary") is True:
+                store.library_files = self.local_files
             if item:
                 model = designs.seed_model(store, item, data.get("demo") is True)
                 pages, _ = designs.build(item, model)
@@ -557,7 +577,7 @@ class ProjectCenter(Host):
         cases=teaching.inspect(store,pages)
         warnings.extend(cases["warnings"])
         blockers.extend(cases["blockers"])
-        library=json.loads(row["block_library"] or "{}").get("current")
+        library=project_library(row, self.local_files)
         with self.project_reader(pid) as (conn,_):
             refs=version_notes.dependencies(conn,pages,library)
             meta=version_notes.metadata(conn,pages)
@@ -569,7 +589,7 @@ class ProjectCenter(Host):
             warnings.append("项目尚无已保存的页面。")
         try:
             check_server_blocks(pages)
-            library=publication_library(row,pages,mode=="template")
+            library=publication_library(row,pages,mode=="template",self.local_files)
             defs = connectors.template_snapshot(store,pages) if mode=="template" else connectors.snapshot(store,pid)
             setup.extend("配置"+v["name"]+("的映射和地址" if mode=="template" else "的凭据")
                          for v in defs if mode=="template" or v.get("credentialEnv"))
@@ -616,7 +636,7 @@ class ProjectCenter(Host):
                 raise ProjectError("项目自上次核对后已变化，请重新预览版本差异。")
             pages = source.list_pages(snapshots=False)["pages"]
             check_server_blocks(pages)
-            library = publication_library(row, pages, mode == "template")
+            library = publication_library(row, pages, mode == "template", self.local_files)
             app = row["application"]
             if mode == "template":
                 definitions = connectors.template_snapshot(source, pages)
@@ -789,20 +809,31 @@ class ProjectCenter(Host):
             page["home"] = page["id"] == home
         return dict(pages=pages, models=models, flows=flows_count)
 
+    def shelf_response(self, method, body):
+        try:
+            return _json_response(200, self.shelf.handle(method,body))
+        except (TypeError, ValueError, KeyError, OSError):
+            return _json_response(400, {"error":"无法读取或保存该版本，请检查目录、签名和宿主兼容性。"})
+
     def dispatch(self, dedicated, method, url, body, who):
         path = urlsplit(url).path
         # Both loopback editor ports use the same directory. Standalone releases have no ProjectCenter.
         if self.bind == HOST and method in ("GET", "POST"):
+            if not dedicated and path == "/local-libraries" and self.local_files is not None:
+                with self.lock:
+                    return self.shelf_response(method,body)
             if not dedicated and path == "/resources" and method == "POST":
                 return _json_response(200, public_resources.library(self, body))
             if not dedicated and path == "/design-hub":
                 return _json_response(200, design_hub.handle(self, method, body))
-            editor = re.fullmatch(r"/p/([a-f0-9]{24})/edit/(design-hub|resources)", path)
+            editor = re.fullmatch(r"/p/([a-f0-9]{24})/edit/(design-hub|resources|local-libraries)", path)
             if editor and "admin" in who["permissions"] and dedicated in (None, editor[1]):
                 with self.lock, closing(self.connect()) as db:
                     row = db.execute("SELECT engine FROM projects WHERE id=?", (editor[1],)).fetchone()
                     if not row:
                         return _json_response(404, {"error": "项目不存在。"})
+                    if editor[2] == "local-libraries":
+                        return self.shelf_response(method,body)
                     if editor[2] == "design-hub":
                         store = self.store(row["engine"], editor[1])
                 if editor[2] == "resources":
@@ -854,6 +885,10 @@ class ProjectCenter(Host):
             except OSError:
                 return _json_response(404, {"error": "未附带示例库，请选择本地文件或 GitHub 链接。"})
         if method == "GET" and path == "/library":
+            if self.local_files is not None:
+                if self.local_files and self.bind == HOST:
+                    return _json_response(200, {"files": self.local_files})
+                return _json_response(404, {"error": "请从附属组件管理导入签名库。"})
             try:
                 return _json_response(200, {"files": library_files()})
             except (KeyError, ValueError, OSError):
@@ -864,6 +899,7 @@ class ProjectCenter(Host):
             return 200, "text/html; charset=utf-8", (ROOT_DIR / "docs/block-capabilities.html").read_bytes()
         if method == "GET" and path == "/" and not dedicated:
             return workspace(dict(view="trial", designHub=self.bind==HOST, draftStore=self.read_drafts(),
+                                  profileLibrary=self.local_files is not None,
                                   toolbarStore=self.read_toolbar() if self.bind == HOST else None, home=self.home, port=self.main.server_port,
                                   guide=(ROOT_DIR / "docs/learn.html").is_file(),
                                   desktop=getattr(self, "desktop", False)))
@@ -903,7 +939,7 @@ class ProjectCenter(Host):
                     if suffix=="/dependencies" and method=="GET":
                         with self.project_reader(pid) as (conn,_):
                             pages={key:json.loads(raw) for key,raw in conn.execute("SELECT id,schema_json FROM cd_pages")}
-                            library=json.loads(row["block_library"] or "{}").get("current")
+                            library=project_library(row, self.local_files)
                             return _json_response(200,version_notes.dependencies(conn,pages,library))
                     if suffix=="/version-diff" and method=="POST":
                         req=json.loads(body)
@@ -959,13 +995,20 @@ class ProjectCenter(Host):
                             or not re.fullmatch(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}", current["repo"])):
                         raise ProjectError("无效的公开来源")
                     verify_library(current["files"])
-                state = dict(current=current, previous=state.get("current") if current else None,
+                    if current["repo"] == "local/profile" and self.bind != HOST:
+                        raise ProjectError("请从本机搭建器选择本机版本。")
+                state = dict(current=current, previous=project_library(row,self.local_files) if current else None,
                              revision=secrets.token_hex(12))
+                if not current and self.local_files is not None:
+                    state["disabled"] = True
                 db.execute("UPDATE projects SET block_library=? WHERE id=?", (json.dumps(state,ensure_ascii=False),pid))
                 db.commit()
                 if pid in self.stores:
                     self.stores[pid].library_files = current["files"] if current else None
-                return _json_response(200, {"revision":state["revision"]})
+                result = {"revision": state["revision"]}
+                if state["previous"] and not json.loads(library or "{}").get("current"):
+                    result["migrated"] = state["previous"]
+                return _json_response(200, result)
             if suffix == "/application":
                 if method == "GET":
                     return _json_response(200, app)
@@ -980,15 +1023,18 @@ class ProjectCenter(Host):
                 if updated.get("revision", 0) != app.get("revision", 0):
                     raise ProjectError("项目设置已在其他页面修改，请刷新后再试。")
                 updated.update(name=name, revision=app.get("revision", 0) + 1)
-                db.execute("UPDATE projects SET name=?, application=? WHERE id=?",
-                           (name, application_json(updated), pid))
+                settings = application_json(updated)
+                db.execute("UPDATE projects SET name=?, application=? WHERE id=?", (name, settings, pid))
                 db.commit()
+                if pid in self.stores and app.get("localLibrary") != updated.get("localLibrary"):
+                    active = project_library(dict(row, application=settings), self.local_files)
+                    self.stores[pid].library_files = (active or {}).get("files")
                 return _json_response(200, updated)
             store = self.store(row["engine"], release["storage"] if release else pid)
             if release and release["mode"] == "link":
                 store = store.with_business(self.store(row["engine"],pid).database_url, pid)
-            if library and view == "edit" and method == "POST" and suffix == "/api/v1/library/enable":
-                current = json.loads(library).get("current")
+            if view == "edit" and method == "POST" and suffix == "/api/v1/library/enable":
+                current = project_library(row,self.local_files)
                 if current:
                     if "admin" not in who["permissions"]:
                         return _json_response(403, {"error":"仅管理员可启用后端。"})
@@ -1008,6 +1054,8 @@ class ProjectCenter(Host):
                                   toolbarStore=self.read_toolbar() if view=="edit" and self.bind == HOST else None,
                                   guide=view=="edit" and (ROOT_DIR / "docs/learn.html").is_file(),
                                   blockLibrary=bool(library and json.loads(library).get("current")),
+                                  localDisabled=bool(release or (library and json.loads(library).get("disabled"))),
+                                  profileLibrary=self.local_files is not None,
                                   application=app, home=self.home, dedicated=bool(dedicated),
                                   engine=row["engine"], port=row["port"],
                                   mode=release["mode"] if release else "dev"))

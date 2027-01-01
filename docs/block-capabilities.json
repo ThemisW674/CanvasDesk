@@ -401,12 +401,12 @@
   },
   "blocks": {
     "container": {
-      "group": "布局", "name": "容器", "entry": "贴边容器 / 组合 → 交互与流程 → 我的组合", "runtime": "blockGroups",
+      "group": "布局", "name": "容器", "entry": "布局 → 自由叠放画布 / 贴边容器 / 组合 → 交互与流程 → 我的组合", "runtime": "blockGroups / layer-canvas",
       "input": "同页积木、方向、宽度比例、可调参数", "output": "一组可移动的有序成员，或单独保存的组合模板",
-      "symbols": ["dockBlocks", "detachBlockFromGroup", "toggleGroupAxis", "openCompositions", "editComposition", "compositionCopy", "shareComposition", "checkGroupFile", "insertGroup", "publishGroup", "reviewGroupRelease", "updateGroupCopy", "composeSurface", "presentGroup", "laneGrip", "capturePlacement", "mountPlacement", "applyCanvasInsets"],
+      "symbols": ["dockBlocks", "detachBlockFromGroup", "toggleGroupAxis", "openCompositions", "editComposition", "compositionCopy", "shareComposition", "checkGroupFile", "insertGroup", "publishGroup", "reviewGroupRelease", "updateGroupCopy", "composeSurface", "presentGroup", "laneGrip", "capturePlacement", "mountPlacement", "applyCanvasInsets", "renderLayerCanvas", "paintArt"],
       "abilities": {
         "join": ["ready", "区块可左右或上下贴边，支持均分和拆出。桌面自动排好起始位置，拖动即可自由摆放，四边留白独立设置。"],
-        "embed": ["partial", "组内放同页区块，尚无任意多层嵌套。"],
+        "embed": ["partial", "自由叠放画布内可叠放本机图片和纯文字，锁定、移层与缩放。外部积木仍按网格排列。"],
         "connect": ["partial", "可由按钮打开浮层组合。数据连线仍指向组内的具体积木。"],
         "extend": ["partial", "可调方向和比例，可切换直接显示、选项卡、折叠、居中弹窗、侧边抽屉、底部面板、气泡和窄屏自适应。"],
         "pack": ["ready", "存为高级积木，跨项目挂载并重绑表与字段。发布新版后按项目确认挂载更新，再逐个更新副本，保留本地映射和改过的参数。"]
@@ -546,6 +546,13 @@
     }
   },
   "examples": {
+    "layer-cover": {
+      "title": "用独立图层排一张封面", "status": "ready", "blocks": ["container"], "abilities": ["embed"],
+      "recipe": "在布局中放置自由叠放画布，图片与文字保留各自位置。",
+      "steps": ["放入图片，首张自动铺底锁定。", "添加文字，双击编辑，拖到留白处。", "通过图层列表切换被遮住的对象，用右下角调节大小。"],
+      "check": "完成后不显示图层工具。缩窄页面保持图文相对位置，其他积木不位移。",
+      "limit": "只在本画布内叠放。图片像素随项目保存，分享项目前检查内容。"
+    },
     "board-direction": {
       "title": "把记录和流程放在同一页", "status": "ready",
       "blocks": ["record", "trigger", "read"], "abilities": ["connect", "extend", "pack"],
