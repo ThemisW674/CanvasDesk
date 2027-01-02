@@ -91,7 +91,7 @@
     function delta(){
       const changes={};
       for(const key of ['layout','theme','density'])if(base[key]!==state[key])changes[key]=state[key];
-      if(changes.theme)changes.palette={};
+      if(changes.theme){changes.palette={};changes.colorSet=undefined;}
       if(state.x!==base.x||state.y!==base.y)changes.spacing={x:state.x,y:state.y};
       if(state.opacity!==base.opacity){
         changes.transparency=state.opacity?'custom':'reduce';
@@ -117,7 +117,7 @@
       const changes=delta(),changed=Object.keys(changes).length>0;
       apply.disabled=busy||!frame?.cdReady||!!problem||!changed||look==='before';
       const [w,h]=sizes[device];
-      status.textContent=problem||(!frame?.cdReady?'正在载入页面…':`${w} × ${h}　${look==='before'?'正在查看原样':!changed?'调整布局或参数，即时试看':changes.theme&&Object.keys(original.palette||{}).length?'切换主题会替换自定义配色':'试看中 · 应用后对项目所有页面生效'}`);
+      status.textContent=problem||(!frame?.cdReady?'正在载入页面…':`${w} × ${h}　${look==='before'?'正在查看原样':!changed?'调整布局或参数，即时试看':changes.theme&&(original.colorSet||Object.keys(original.palette||{}).length)?'切换主题会替换自定义配色':'试看中 · 应用后对项目所有页面生效'}`);
       cancelAnimationFrame(paint);
       if(frame?.cdReady)paint=requestAnimationFrame(()=>frame.cdApplyTrial?.(look==='before'?{}:changes));
     }

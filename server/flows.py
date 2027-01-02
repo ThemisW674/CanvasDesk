@@ -220,6 +220,50 @@ def read_spec(spec):
     return spec
 
 
+def _finish_stage(ctx, state="done", at=None):
+    spans=ctx.get("timeline")
+    if spans and "end" not in spans[-1]:
+        last=spans[-1]
+        last["state"]=state
+        end=time.time() if at is None else at
+        if end>=last["begin"]:
+            last["end"]=end
+
+
+def _begin_stage(ctx, phase, at=None):
+    at=time.time() if at is None else at
+    _finish_stage(ctx,at=at)
+    spans=ctx.setdefault("timeline",[])
+    row=dict(phase=phase,begin=at,attempt=ctx["attempt"])
+    if phase not in ("queue","retry"):
+        row["index"]=ctx["index"]+1
+    spans.append(row)
+
+
+def _next_stage(ctx):
+    if ctx["index"]<len(ctx["spec"]["nodes"]):
+        kind=ctx["spec"]["nodes"][ctx["index"]]["type"]
+        _begin_stage(ctx,{"approval":"wait","collect":"fetch"}.get(kind,kind))
+
+
+def run_timeline(ctx, state, rid):
+    # Never include inputs, results, connector addresses or errors in board timings.
+    # An old host may have resumed this run without updating the optional timing log.
+    spans=[]
+    for item in ctx.get("timeline",[]):
+        stage={k:item[k] for k in ("phase","index","begin","end","attempt","state") if k in item}
+        if "state" not in stage:
+            if state=="running" and stage["phase"]=="fetch" and (at:=datasets.validating.get(rid)):
+                spans.append(dict(stage,end=at,state="done"))
+                stage.update(phase="inspect",begin=at)
+            waiting=state=="waiting" and stage["phase"]=="wait"
+            stage["state"]="waiting" if waiting else "running" if state=="running" else "unknown"
+            if state=="interrupted":
+                stage["state"]="interrupted"
+        spans.append(stage)
+    return spans
+
+
 def run_payload(ctx):
     return json.dumps(dict(ctx,spec=stored_spec(ctx["spec"])),ensure_ascii=False)
 
@@ -604,6 +648,7 @@ def listing(store, who, available, owner, run_id=None):
             if not allowed_flow(item["spec"],who):
                 continue
             runs.append(dict(id=r["id"],flowId=r["flow_id"],actor=r["actor"],created=r["created"],state=r["state"],started=item.get("started",0),
+                             timeline=run_timeline(item,r["state"],r["id"]),
                              finished=item.get("finished"),duration=item.get("duration"),trigger=item.get("trigger","manual"),
                              event=item.get("event",{}),
                              boardMove=item["spec"]["nodes"][-1].get("label") if item["spec"]["nodes"][-1]["type"]=="boardMove" else None,
@@ -833,7 +878,7 @@ def execute(store,rid,ctx,available,text="",rejected=False):
     if collection:
         item=dict(index=1,type="collect",at=timestamp())
         try:
-            candidate=datasets.prepare(store,nodes[0],rid)
+            candidate=datasets.prepare(store,nodes[0],rid,lambda at:_begin_stage(ctx,"inspect",at))
         except Exception as exc:
             message=str(exc)[:160] if type(exc) is ValueError else "取数失败，请检查来源和映射。"
             candidate=dict(report=dict(issues=[message],fetched=0))
@@ -885,18 +930,20 @@ def execute(store,rid,ctx,available,text="",rejected=False):
         if state=="failed":
             break
         if ctx["index"]<len(nodes):
+            _next_stage(ctx)
             # Persist progress before another step. An interrupted run is never replayed.
             with ledger.transaction(store,True) as db:
                 if not store._execute(db,"UPDATE cd_runs SET payload=? WHERE id=? AND state='running'",
                                       (run_payload(ctx),rid)):
                     raise ValueError("任务状态已改变，请核对执行记录。")
-    ctx.update(finished=timestamp(),duration=round(time.time()-ctx["started"],3))
     with ledger.transaction(store,True) as db:
         if collection:
             report=candidate["report"]
             reason=datasets.execute_check(store,db,ctx)
             if reason:
                 report["issues"].insert(0,reason)
+            if not report["issues"]:
+                _begin_stage(ctx,"snapshot")
             batch=datasets.record(store,db,nodes[0],candidate,ctx["actor"],rid)
             item.update(batch=batch,report=report)
             if report["issues"]:
@@ -922,6 +969,9 @@ def execute(store,rid,ctx,available,text="",rejected=False):
                 state="failed"
                 item["error"]=str(exc)
             ctx["steps"].append(item)
+        if state!="waiting":
+            _finish_stage(ctx,state)
+        ctx.update(finished=timestamp(),duration=round(time.time()-ctx["started"],3))
         store._execute(db,"DELETE FROM cd_active WHERE run_id=?",(rid,))
         if not store._execute(db,"UPDATE cd_runs SET state=?,payload=? WHERE id=? AND state='running'",
                               (state,run_payload(ctx),rid)):
@@ -964,6 +1014,7 @@ def finish_document(store,db,rid,ctx,reviewer,data):
     ctx["steps"].append(step)
     ctx["index"]+=1
     if accepted:
+        _next_stage(ctx)
         row=scalar_map(data.get("reviewed"))
         if set(row)!={f["key"] for f in fields}:
             raise ValueError("请逐项核对本次入库字段。")
@@ -975,6 +1026,7 @@ def finish_document(store,db,rid,ctx,reviewer,data):
                           ctx["actor"],connection=db)
         ctx["index"]+=1
         ctx["steps"].append(dict(node,index=ctx["index"],at=timestamp(),result="已写入 "+doc["name"]+" 1 行"))
+    _finish_stage(ctx,state)
     ctx.update(finished=timestamp(),duration=round(time.time()-ctx["started"],3))
     if state=="done":
         tasks.notify_done(store,db,ctx["spec"]["id"],rid)
@@ -1037,6 +1089,7 @@ def pulse(store,rid,stop,scheduled=False):
 
 
 def run(store,fid,who,data,action="run",due=None,available=None):
+    requested=time.time()
     actor=who["login"]
     available=available or {}
     with ledger.transaction(store,True) as db:
@@ -1083,6 +1136,14 @@ def run(store,fid,who,data,action="run",due=None,available=None):
             rid=secrets.token_hex(12)
             if due is not None and schedule.get("delivery")=="all":
                 ctx["event"]=tasks.claim(store,db,fid,rid)
+            queued=timer["next_at"] if due is not None else requested
+            if "event" in ctx:
+                event=store._fetchone(db,"SELECT created,attempt FROM cd_events WHERE id=?",(ctx["event"]["id"],))
+                if event and event["attempt"]==1:
+                    queued=event["created"]
+            if 0<queued<=started:
+                _begin_stage(ctx,"queue",queued)
+            _next_stage(ctx)
             flow_id=fid
             store._execute(db,"INSERT INTO cd_runs VALUES(?,?,?,?,?,?)",
                            (rid,fid,actor,timestamp(),"running",run_payload(ctx)))
@@ -1103,6 +1164,7 @@ def run(store,fid,who,data,action="run",due=None,available=None):
             if action=="approve":
                 if type(data.get("accept")) is not bool or (who["team"] and actor==row["actor"]):
                     raise ValueError("请由另一位拥有复核权限的成员处理。")
+                _finish_stage(ctx,"done" if data["accept"] else "rejected",started)
                 if ctx["spec"].get("document"):
                     return finish_document(store,db,rid,ctx,actor,data)
                 ctx["steps"].append(dict(index=ctx["index"]+1,type="approval",at=timestamp(),
@@ -1117,7 +1179,13 @@ def run(store,fid,who,data,action="run",due=None,available=None):
                         raise ValueError("采集规则已改变，请按当前任务执行。")
                 authorize(ctx["spec"],who,data)
                 ctx["attempt"]+=1
-            if not store._execute(db,"UPDATE cd_runs SET state='running' WHERE id=? AND state=?",(rid,expected)):
+                prior=ctx.get("timeline",[])
+                if prior and prior[-1].get("end") is not None:
+                    _begin_stage(ctx,"retry",prior[-1]["end"])
+            if action!="approve" or data["accept"]:
+                _next_stage(ctx)
+            if not store._execute(db,"UPDATE cd_runs SET state='running',payload=? WHERE id=? AND state=?",
+                                  (run_payload(ctx),rid,expected)):
                 raise ValueError("任务已处理。")
         for n in ctx["spec"]["nodes"][ctx["index"]:]:
             if n["type"]=="code" and (n["action"] not in available or n["pure"]!=tasks.pure(available[n["action"]][1])):

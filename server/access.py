@@ -212,6 +212,8 @@ def permitted(who,view,suffix,method,data):
         "write:issuance.","write:projects.") in who.get("blocked",()):
         return False
     if method=="GET":
+        if suffix and re.fullmatch(r"/api/v1/media/im_[a-f0-9]{32}",suffix):
+            return True  # The project media handler also verifies page access.
         if suffix and re.fullmatch(r"/api/v1/flows/cards(?:/[a-f0-9]{20})?",suffix):
             return bool({"flow","approve","audit"}.intersection(rights))
         if suffix in ("/api/v1/audit","/api/v1/capabilities/reviews","/api/v1/capabilities/workflow/history"):

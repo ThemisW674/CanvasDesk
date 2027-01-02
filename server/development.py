@@ -51,7 +51,7 @@ def compact(state):
             for r in b.pop("properties",[]):
                 key,part=r["property"],r["part"]
                 # Labels for static parts can carry useful identity, e.g. two similar notes.
-                detail={k:r[k] for k in ("choices","locked") if k in r}
+                detail={k:r[k] for k in ("choices","locked","suggested") if k in r}
                 if part!="self" and r.get("label"):
                     detail["label"]=r["label"]
                 value=dict(value=r["value"],**detail) if detail else r["value"]
@@ -144,6 +144,7 @@ canvas.commonValues 按积木类型列出相同属性。各积木 values 为当�
 
 # Only these diagnostics can flow back into a correction. Never forward DOM text, logs or records.
 ISSUES={
+    "presetState":"请核对预设在三档宽度和五种状态的示例。",
     **{"need_"+k:"变更页缺少"+v+"，请仅补齐这项功能，保留上轮其他内容。" for k,v in GOALS.items()},
     "binding":"保留全部原有连线与表格数据源，不可删表、重绑或改变原有连接。",
     "invalid":"操作在草稿上无法执行，请核对编号、依赖、类型、参数与锁定状态。",
@@ -296,6 +297,7 @@ class Job:
         try:
             plan=assistant.parse_proposal(text,self.state,chat=self.chat)
             changes=plan["changes"]
+            agent.check_palette_source(store,self.state,changes)
             if any(c["op"] not in self.ops for c in changes):
                 raise ValueError("包含本次未开放的操作，请仅使用提供的操作清单。")
             if sensitive(encode(changes)):

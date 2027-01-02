@@ -18,7 +18,7 @@ async function check(scenario){
  await ctx.addInitScript(()=>window.top===window&&localStorage.setItem('canvasdesk.tutor.seen.local','true'));
  await ctx.route('**/*',route=>{
    const u=route.request().url();
-   if(Object.values(urls).some(url=>u.startsWith(url))||!u.startsWith('http'))return route.continue();
+   if(!u.startsWith('http')||Object.values(urls).some(url=>new URL(u).origin===new URL(url).origin))return route.continue();
    requests.push(new URL(u).hostname);
    return route.abort();
  });
@@ -301,7 +301,14 @@ async function check(scenario){
    assert((await text(b)).includes('建议先完善步骤'));
  }
  if(scenario==='pinned'){
-   const p=await start('author');await show(p);await tab(p,'samples');
+   const p=await start('author');await show(p);await tab(p,'refs');
+   for(const name of ['VibeFather','设计志','模型实测馆','OP Studio','OP Design Skills']){
+     const ref=p.locator('#cdDesignHub .dh-card').filter({has:p.getByText(name,{exact:true})});
+     assert.equal(await ref.count(),1);
+     assert.equal(await ref.locator('button').count(),2);
+   }
+   await shot(p,'design-references');
+   await tab(p,'samples');
    const ready=p.locator('#dhSamples .dh-card');
    const names=await ready.locator('strong').allTextContents();
    assert.equal(names.length,16);
@@ -378,6 +385,7 @@ async function check(scenario){
  }
 }
 (async()=>{
+ if(process.argv.includes('--pinned'))return check('pinned');
  for(const scenario of ['channels','templates','submission','feedback'])await check(scenario);
  if(process.env.CD_TEST_LIBRARY)for(const scenario of ['pinned','samples'])await check(scenario);
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -532,8 +532,10 @@ def execute_plugin_action(
 
     if compute_only:
         runtime_ctx = {"operator": operator}
-    elif private:
+    elif private is True:
         _maybe_attach_private_extensions(runtime_ctx, store, operator)
+    elif private:
+        private.register(runtime_ctx, store, operator)
 
     builtins_box = dict(SAFE_BUILTINS)
     builtins_box["__import__"] = _safe_import
@@ -587,7 +589,7 @@ def execute_service_bridge_action(
         return res
 
     if private and (mode != "live_http" or action.get("localOnly")):
-        local = execute_plugin_action(code=fb_code, payload=p, store=store, operator=operator, private=True)
+        local = execute_plugin_action(code=fb_code, payload=p, store=store, operator=operator, private=private)
         if local["ok"] and isinstance(local.get("result"), dict):
             local["result"]["_bridgeMode"] = "local"
         return local

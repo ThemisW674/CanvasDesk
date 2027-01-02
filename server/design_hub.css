@@ -164,3 +164,26 @@ html[data-transparency=reduce] #cdDesignHub{--dh-plain:var(--surface);backdrop-f
 .dh-progress span.ok::before{background:#299862}
 .dh-progress span.stop::before{background:#d35754}
 #cdDesignHub .dh-list .dh-progress{flex:1 1 235px;margin:0}
+#kitCuration{width:min(700px,calc(100vw - 24px));height:min(650px,calc(100dvh - 36px));overflow:hidden}
+#kitCuration .cc-controls,#kitCuration nav,#kitCuration [role=listitem]{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#kitCuration .cc-controls{padding:12px 18px}
+#kitCuration nav{border-radius:10px;padding:3px;background:var(--bg);gap:2px}
+#kitCuration nav button{border-color:transparent;background:transparent;color:var(--muted)}
+#kitCuration nav button[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 1px 5px #162d4914}
+#kitCuration .sel-in{min-width:0;font-size:12px}
+#kitCuration select{margin-left:auto;width:126px}
+#kitCuration input{flex:1;min-width:130px;max-width:195px}
+#kitCuration .cc-list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 12px;font-size:13px}
+#kitCuration [role=listitem]{padding:10px;border-radius:10px}
+#kitCuration [role=listitem]:nth-child(odd){background:color-mix(in srgb,var(--muted) 6%,transparent)}
+#kitCuration [role=listitem]>div{flex:1;min-width:min(150px,100%);overflow-wrap:anywhere}
+#kitCuration small,#kitCuration output,#kitCuration .cc-list p{display:block;color:var(--muted);font-size:12px;line-height:1.5}
+#kitCuration small{margin-top:2px;margin-right:auto}
+#kitCuration .cc-list small,#kitCuration output{color:color-mix(in srgb,var(--ink) 36%,var(--muted))}
+#kitCuration .cc-list p{text-align:center;padding:28px 8px}
+#kitCuration output{padding:10px 18px 0;overflow-wrap:anywhere}
+#kitCuration .cc-archive{color:var(--danger,#b54736)}
+#kitCuration .cc-restore{color:var(--accent)}
+#kitCuration .cc-end{background:color-mix(in srgb,var(--muted) 5%,transparent)}
+#manageCuration{margin-right:auto}
+@media(max-width:640px){#kitCuration nav{flex-basis:100%}#kitCuration select{margin-left:0}#kitCuration input{max-width:none}#kitCuration .cc-controls{padding:8px 12px}#kitCuration [role=listitem]>div{flex-basis:100%}}

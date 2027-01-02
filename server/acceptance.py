@@ -124,7 +124,7 @@ def exercise(spec, *, summary=None):
     if not isinstance(mappings,list) or len(mappings)>8:
         raise ValueError("单表最多检查 8 个写入映射。")
     if (not isinstance(probes,list) or len(probes)>32 or not isinstance(ranks,list) or len(ranks)>8 or
-        any(not isinstance(p,dict) or set(p)!={"kind","field"} or p["kind"] not in ("search","filter","year")
+        any(not isinstance(p,dict) or set(p)!={"kind","field"} or p["kind"] not in ("search","filter","year","range")
             or not isinstance(p["field"],str) for p in probes)):
         raise ValueError("验收查询无效，单表最多检查 32 个条件和 8 种排名。")
     builtin=spec["kind"]=="projects"
@@ -158,6 +158,14 @@ def exercise(spec, *, summary=None):
             field=case["field"]
             if field not in keys and (field or case["kind"]!="search"):
                 results.append(dict(error="field"))
+                continue
+            if case["kind"]=="range":
+                if not all(type(row.get(field)) in (float,int) for row in rows):
+                    results.append(dict(error="number"))
+                    continue
+                values=sorted(row[field] for row in rows)
+                bounds=dict(minValue=values[1],maxValue=values[-2])
+                results.append(dict(bounds=bounds,batch=batch(searches=[dict(field=field,**bounds)])))
                 continue
             if case["kind"]=="year":
                 current=dict(field=field,year=date.today().year,all=False)

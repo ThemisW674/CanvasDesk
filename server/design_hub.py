@@ -18,6 +18,11 @@ from .designs import fields, require
 
 FILE = "design-hub.json"
 REFS = [
+    ("VibeFather", "网站模板、组件与动效", "https://vibefather.ai/"),
+    ("设计志", "版式试改与分层设计", "https://finiyang.com/design/"),
+    ("模型实测馆", "AI 方案对比", "https://lab.finiyang.com/"),
+    ("OP Studio", "图层与设计稿", "https://github.com/ZSeven-W/op-studio"),
+    ("OP Design Skills", "排版规范与配色", "https://github.com/ZSeven-W/op-design-skills"),
     ("Semi Design", "筛选与表单", "https://semi.design/zh-CN/"),
     ("Ant Design Pro", "管理工作台", "https://pro.ant.design/zh-CN/"),
     ("Apple HIG", "层次与导航", "https://developer.apple.com/design/human-interface-guidelines/"),
@@ -228,11 +233,16 @@ def template(center, data):
             if item["id"] == selection["kit"]:
                 return item
         raise ValueError("请重新选择已加载的工作台。")
+    if isinstance(selection,dict) and "studio" in selection:
+        fields(selection, ("studio","version"))
+        item=selection["studio"]
+        designs.check_kit(dict(format="canvasdesk.studio-1",name="工作台模板",samples=[],templates=[item]),studio=True)
+        return item
     fields(selection, ("design",))
     return dict(design=designs.check_design(selection["design"]))
 
 
-def handle(center, method, body, store=None):
+def handle(center, method, body, store=None, source_project=None):
     if method == "GET":
         cfg = profile(center)
         with center.lock:
@@ -270,6 +280,8 @@ def handle(center, method, body, store=None):
         fields(data, ("op", "project"))
         require(isinstance(data["project"], dict) and "gallery" in data["project"])
         with center.lock, closing(center.connect()) as db:
+            if isinstance(data["project"].get("gallery"),dict) and "studio" in data["project"]["gallery"]:
+                return center.create(db, data["project"], source_project=source_project)
             return center.create(db, data["project"])
     cfg = profile(center) if op in ("import-network", "kit", "list", "detail", "send", "repository",
                                     "decide", "inspect", "withdraw", "publish", "sync", "reconcile") else {}

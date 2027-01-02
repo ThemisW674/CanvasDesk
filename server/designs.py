@@ -12,7 +12,8 @@ NAMES = ("示例清单", "条目", "小组", "进度", "计划量", "实际量",
 THEMES = ("classic_blue", "ios_liquid", "minimal", "pine", "navy_workbench", "midnight_liquid",
           "paper", "graphite", "issuance_glass")
 KINDS = ("table", "cards", "filters", "counts", "status", "team", "note", "placeholder")
-COLORS = ("whole", "title", "head", "rows", "base", "sum", "actions", "tools", "foot")
+COLORS = ("whole", "title", "head", "rows", "base", "sum", "actions", "tools", "foot",
+          "plot", "bars", "negative", *(f"slice{i}" for i in range(1,7)))
 SAMPLE_PRESETS = {"search", "segments", "linked-form", "conditional-form", "tree-select", "cascade-select",
                   "date-range", "date-single", "custom-board", "task-board", "flow-board", "pivot-values",
                   "value-review", "roll-total", "trend", "roll-mean", "record-drawer", "record-body",
@@ -149,7 +150,7 @@ def form(items, keys, key, target):
     return dict(controls=result)
 
 
-def check_design(doc):
+def check_design(doc, *, studio=False):
     """This is also run by the independent inbox and on re-import, not just in the UI."""
     fields(doc, ("v", "theme", "layout", "gap", "home", "pages"), ("frames",))
     number(doc["v"], 1, 1)
@@ -192,12 +193,12 @@ def check_design(doc):
                 number(block["height"], 100, 2400)
             require(block.get("density", "standard") in ("compact", "standard", "comfortable"))
             require(isinstance(block.get("skin", ""), str) and
-                    re.fullmatch(r"T(?:0[1-9]|10)", block.get("skin", "T02")))
+                    re.fullmatch(r"T(?:0[1-9]|1[0-4])" if studio else r"T(?:0[1-9]|10)", block.get("skin", "T02")))
     require(sum(map(len, pages)) <= 320, "请选择不超过 320 个积木。")
     return doc
 
 
-def check_kit(kit):
+def check_kit(kit, *, studio=False):
     fields(kit, ("format", "name", "samples", "templates"))
     require(kit["format"] == "canvasdesk.studio-1")
     label(kit["name"])
@@ -223,12 +224,28 @@ def check_kit(kit):
             param = spec["params"][name]
             require(value in (param if isinstance(param, list) else (*FIELDS, "image")))
     for item in kit["templates"]:
-        fields(item, ("id", "name", "desc", "labels", "titles", "states", "design"), ("stateColors",))
+        optional = ("stateColors", "examples", "symbols") if studio else ("stateColors",)
+        fields(item, ("id", "name", "desc", "labels", "titles", "states", "design"), optional)
         if "stateColors" in item:
             colors = item["stateColors"]
             require(isinstance(colors, list) and len(colors) == 4 and
                     all(isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in colors))
-        doc = check_design(item["design"])
+        doc = check_design(item["design"],studio=studio)
+        if "symbols" in item:
+            from .icons import valid_symbol
+            require(isinstance(item["symbols"], list) and len(item["symbols"]) == 1+len(doc["pages"])
+                    and all(valid_symbol(symbol) for symbol in item["symbols"]))
+        if "examples" in item:
+            sample = item["examples"]
+            fields(sample, ("topics", "estimates"))
+            for key in ("topics", "estimates"):
+                require(isinstance(sample[key], list) and len(sample[key]) == 6)
+            for value in sample["estimates"]:
+                number(value, 1, 10000)
+            for group in sample["topics"]:
+                require(isinstance(group, list) and len(group) == 4)
+                for title in group:
+                    label(title, 18)
         for names, size in [(item["labels"], 7), (item["titles"], len(doc["pages"])), (item["states"], 4)]:
             require(isinstance(names, list) and len(names) == size)
             for name in names:
@@ -244,7 +261,7 @@ def bundled():
 
 def build(item, model):
     """Compile layouts to ordinary editable blocks. All identifiers and relationships are rebuilt."""
-    design = check_design(item["design"])
+    design = check_design(item["design"],studio=True)
     titles = item.get("titles") or ["页面 %d" % (i+1) for i in range(len(design["pages"]))]
     labels = item.get("labels", NAMES)
     pages, menu = {}, []
@@ -267,6 +284,9 @@ def build(item, model):
                            pinned={}, widths={"name": 194}, tableWidth="fill",
                            aggs={f: "sum" if f in ("budget", "actual") else "none" for f in FIELDS},
                            formulaCols=[], recordView="cards" if kind == "cards" else "table")
+                if cfg["tablePreset"] in ("T11","T12","T13","T14"):
+                    cfg.update(fieldViews={"name":"inspect","status":"tag","budget":"microbar","actual":"change"},
+                               fieldDetails={"actual":"budget"},stateArt="auto",filterTags="show")
                 if "stateColors" in item:
                     cfg["formatRules"] = [
                         dict(label=v, field="status", op="eq", target="status", value=v, color=c, enabled=True)
@@ -302,6 +322,23 @@ def build(item, model):
                 # Unrecognized/custom parts have no renderer, URL, script or latent write binding.
                 typ, name = "text-block", "内容位置"
                 cfg = dict(displayMode="rich", text="双击编辑说明" if kind == "note" else "请在本项目重新选择积木和连接")
+            if target and dest is not None and units[dest].get("skin") in ("T11","T12","T13","T14"):
+                if kind in ("status","team") and cfg.get("agg")=="count":
+                    cfg["rankStyle"]="ring"
+                if kind=="counts" and "slots" not in unit:
+                    cfg["cards"]=[
+                        dict(id=key+"_metric_"+str(n),label=label,metric=metric,unit="",tone=tone,
+                             decoration=decoration,peerField=peer)
+                        for n,(label,metric,tone,decoration,peer) in enumerate([
+                            ("记录数","count","muted","plain",""),
+                            (labels[4],"total_budget","accent","trend",""),
+                            (labels[5],"total_actual","good","progress","budget"),
+                            ("按"+labels[2]+"分布","total_actual","accent","structure","team")])]
+                if kind=="filters":
+                    cfg["filterSet"]={"date":"date"}
+                    for ctrl in cfg["controls"]:
+                        if ctrl.get("action")=="clearFilter":
+                            ctrl["buttonFeedback"]="quiet"
             cfg.update(unit.get("style", {}))
             block = dict(id=key, title=name, visible=True, type=typ, span=unit["span"], config=cfg)
             if unit.get("paint"):
@@ -330,6 +367,9 @@ def build(item, model):
     x, y = design["gap"]
     app = dict(home=menu[design["home"]]["id"], menu=menu, omitExamples=True, layout=design["layout"],
                purpose="work", theme=design["theme"], spacing=dict(x=x, y=y))
+    if "symbols" in item:
+        brand, *symbols = item["symbols"]
+        app["navigationIcons"] = {"brand":brand, **{"menu-"+m["id"]:s for m,s in zip(menu,symbols)}}
     return pages, app
 
 
@@ -343,5 +383,12 @@ def seed_model(store, item, examples):
         rows = [dict(name=labels[1]+" · 示例 %02d" % (i+1), team="小组 "+"ABCDE"[i % 5],
                      status=statuses[i % 4], budget=60+13*(i % 7), actual=17+(i*47 % 110),
                      date="2026-06-%02d" % (i+1)) for i in range(18)]
+        if "examples" in item:
+            for i, row in enumerate(rows):
+                group = item["examples"]["topics"][i % 6]
+                budget = item["examples"]["estimates"][(i+i//6) % 6]
+                ratio = (0, .55, .85, 1)[i%4] + (i//6-1)*.15
+                row.update(team=group[0], name=group[1+i//6], budget=budget,
+                           actual=max(0, round(budget*ratio)), date="2027-01-%02d" % (i+1))
         ledger.write_rows(store, model, dict(op="insert", revision=1, rows=rows), "studio")
     return model

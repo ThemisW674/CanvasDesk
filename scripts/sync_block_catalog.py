@@ -46,7 +46,10 @@ def catalog_outputs():
         if spec["kind"]=="property" and spec["value"] not in catalog["properties"][spec["property"]]["choices"]:
             raise ValueError(f"Invalid property preset: {key}")
         family, provider = spec.get("family"), spec.get("requires")
-        if spec.get("sample") or (provider and family):
+        if spec.get("surface"):
+            if family not in homes or spec["kind"] not in ("toolbar","counter","property"):
+                raise ValueError(f"Invalid native surface preset: {key}")
+        elif spec.get("sample") or (provider and family):
             if not family or not provider or not spec.get("sample") or spec["kind"] not in ("view","native"):
                 raise ValueError(f"Incomplete mounted preset: {key}")
             if providers.setdefault(provider,family) != family:
@@ -56,6 +59,11 @@ def catalog_outputs():
             directions[provider] = directions.get(provider,0) + 1
         elif family and family not in homes:
             raise ValueError(f"Unknown preset family: {family}")
+        if spec.get("section"):
+            children = [presets[n] for n in spec["section"]]
+            if not (2 <= len(children) <= 4 and all(d.get("surface") and d.get("sample") for d in children)
+                    and {k:v for d in children for k,v in d["params"].items()} == spec["params"]):
+                raise ValueError(f"Invalid component section: {key}")
         for port,ref in spec.get("bind",{}).items():
             source=presets[ref["preset"]]
             if source["version"]!=ref["version"] or source["outputs"][ref["output"]]!=spec["inputs"][port]:

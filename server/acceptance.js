@@ -109,6 +109,10 @@
     function source(group,t){
       const key=t?.config.dataSourceId;
       if(!key)return null;
+      // A connector snapshot contributes field types only. Never contact the provider or test its writes.
+      const ds=DATA_SOURCES[key];
+      if(key.startsWith('ds_conn_')&&ds?.dataset&&ds.kind==='connector')
+        return {snapshot:true,columns:ds.columns,writable:false};
       return group.site?.sample?.id===key?{columns:group.site.sample.columns,model:true,writable:true}:
         (key==='ds_projects'||sourceKinds.get(key)==='model')?DATA_SOURCES[key]:null;
     }
@@ -208,6 +212,12 @@
             queries.push({bar,ctrl,kind,field,annual});
           }
         }
+        for(const band of blocks.filter(b=>b.type==='ui-interval'&&b.config.targetTableId===table.id)){
+          const spec=extensionBlocks.get(band.type)?.choiceSet?.(band.config.direction,presetFields(table),band.id);
+          if(!support)record(band,'filter','skip',unable);
+          else if(!spec?.bounds)record(band,'filter','fail','请核对数值列、可见性和组件库');
+          else queries.push({kind:'filter',bar:band,ctrl:band,range:true,field:spec.keys[0]});
+        }
         for(const b of stats.filter(b=>targets(b,table))){
           const kind=b.type==='kpi-group'?'metric':'rank';
           if(!support){record(b,kind,'skip',unable);continue;}
@@ -225,8 +235,9 @@
           }
         }
         if(!support){record(table,'write','skip',unable);continue;}
-        const spec={kind:ds.model?'model':'projects',write:!!ds.writable,rankings,probes:queries.map(({kind,field,annual})=>({kind:annual?'year':kind,field}))};
-        if(ds.model)spec.fields=schemaFields(ds);
+        const spec={kind:ds.model||ds.snapshot?'model':'projects',write:!!ds.writable,rankings,
+          probes:queries.map(({kind,field,annual,range})=>({kind:range?'range':annual?'year':kind,field}))};
+        if(spec.kind==='model')spec.fields=schemaFields(ds);
         const writes=actions.get(table);
         if(writes.length)spec.mappings=writes.map(w=>w.spec);
         const cache=JSON.stringify(spec);
@@ -252,6 +263,14 @@
         const trials=[[rows,batch],[[],empty],[rows,cleared]];
         queries.forEach((query,i)=>{
           const {kind,field,bar,ctrl}=query,{value,batch:hit}=results[i];
+          if(query.range){
+            const bounds=results[i].bounds;
+            const expected=bounds?rows.filter(r=>r[field]>=bounds.minValue&&r[field]<=bounds.maxValue):[];
+            const ok=base&&expected.length===4&&hit?.total===4&&expected.every(r=>hit.ids.includes(r.id));
+            if(ok)trials.push([expected,hit]);
+            record(bar,'filter',ok?'pass':'fail',ok?'含上下限的区间命中 4 / 6，已核对清空还原':'请检查区间边界与目标列');
+            return;
+          }
           if(query.annual){
             const current=yearChoice(table,{},page,ds),all=yearChoice(table,{yearAll:true},page,ds);
             const expected=rows.filter(r=>String(r[field]).slice(0,4)===String(current?.year));
@@ -275,6 +294,7 @@
           const value=m.metric?'全部记录 '+cardValue(m.metric,[],batch):'共 '+(batch.rankings[m.index]?.entries.length||0)+' 组';
           record(m.b,m.kind,ok?'pass':'fail',ok?value+' · 已验证空结果、还原'+(trials.length>3?'和 '+(trials.length-3)+' 组筛选':''):'汇总结果不一致，请检查统计字段及范围',m.label);
         }
+        if(ds.snapshot)continue;
         const steps={insert:'插入',read:'读回',update:'修改',conflict:'旧版本拦截',validation:'无效输入拦截',delete:'删除与还原'};
         record(table,'write',write==='passed'?'pass':write==='skipped'?'skip':'fail',write==='passed'?
           '新增、读回、修改、冲突与无效值拦截、删除还原':write==='skipped'?'表格只读':steps[write]+'未通过');

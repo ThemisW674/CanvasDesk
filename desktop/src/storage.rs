@@ -9,6 +9,7 @@ pub struct Storage {
     pub home: Url,
     pub pending: Mutex<Option<Value>>,
     pub updating: Mutex<bool>,
+    pub catalog: Mutex<Option<(String, std::time::Instant, Value)>>,
 }
 
 impl Storage {
@@ -64,6 +65,73 @@ fn check_editor(window: &WebviewWindow, storage: &Storage) -> Result<(), String>
         return Err("请从桌面搭建器的系统设置操作。".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn catalog_admin(window: WebviewWindow, action: String, key: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = window.state::<Storage>();
+        check_editor(&window, &storage)?;
+        let mut session = storage.catalog.try_lock().map_err(|_| "正在核对官方目录。")?;
+        if action == "logout" {
+            *session = None; // Local session only. Do not sign out of the user's GitHub CLI.
+            return Ok(Value::Null);
+        }
+        let busy = storage.updating.try_lock().map_err(|_| "正在检查更新。")?;
+        if *busy || storage.pending.lock().unwrap().is_some() {
+            return Err("已有重启任务。".into());
+        }
+        let expired = "管理员会话已过期，请重新登录。";
+        let mut request = json!({"action":format!("catalog-{action}")});
+        let (message, button) = match action.as_str() {
+            "login" => ("使用本机 GitHub CLI 核对 CanvasDesk-Blocks 管理员身份并读取官方目录？会话仅在本窗口内有效，15 分钟后到期。".to_string(), "核对身份"),
+            "browser" => ("打开 GitHub 官方登录页？GitHub CLI 将复制一次性授权码到剪贴板，并在本机保存登录。".to_string(), "浏览器登录"),
+            "archive" | "restore" => {
+                let (label, when, view) = session.as_ref().ok_or(expired)?;
+                if label != window.label() || when.elapsed().as_secs() >= 900 {
+                    return Err(expired.into());
+                }
+                let id = key.ok_or("请选择组件。")?;
+                let item = view["items"].as_array().and_then(|list| list.iter().find(|r| r["key"] == id));
+                let archived = view["policy"]["archived"].as_array().is_some_and(|a| a.contains(&json!(id)));
+                if (action == "archive" && (item.is_none() || archived)) || (action == "restore" && !archived) {
+                    return Err("组件状态已变动，请重新登录。".into());
+                }
+                let verb = if archived { "恢复上架" } else { "在线下架" };
+                let name = item.and_then(|r| r["name"].as_str()).unwrap_or("历史组件");
+                let account = view["account"].as_str().ok_or(expired)?;
+                request["key"] = json!(id);
+                for field in ["account", "sha", "version"] {
+                    request[field] = view[field].clone();
+                }
+                (format!("GitHub @{account} · {verb}\n{name}（{id}）\n将向 CanvasDesk-Blocks（仓库 1502731292）的 main 分支提交公开目录变更。所有同步目录的新版客户端将生效。已有项目及组件文件保留。"), verb)
+            }
+            _ => return Err("未知的目录操作。".into()),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(confirm(&message, button));
+        }).map_err(|_| "无法显示系统确认。")?;
+        if !rx.recv().unwrap_or(false) {
+            return Ok(Value::Null);
+        }
+        check_editor(&window, &storage)?;
+        let last = session.take();
+        let since = if matches!(action.as_str(), "login" | "browser") {
+            std::time::Instant::now()
+        } else {
+            let (_, when, _) = last.ok_or(expired)?;
+            if when.elapsed().as_secs() >= 900 {
+                return Err(expired.into());
+            }
+            when
+        };
+        let view = storage.run(request)?;
+        if view["account"].is_string() {
+            *session = Some((window.label().into(), since, view.clone()));
+        }
+        Ok(view)
+    }).await.map_err(|_| "无法核对官方目录。")?
 }
 
 #[tauri::command]

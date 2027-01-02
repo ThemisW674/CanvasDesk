@@ -1388,6 +1388,18 @@ class CanvasStore:
             raise ValueError("页面 ID 格式不合法")
         if not isinstance(schema, dict) or not isinstance(schema.get("blocks"), list):
             raise ValueError("页面 Schema 缺少 blocks 数组")
+        from .registry import valid_color_set
+        for owner in [schema, *schema["blocks"]]:
+            if not isinstance(owner, dict):
+                continue
+            if "colorSet" in owner and not valid_color_set(owner["colorSet"]):
+                raise ValueError("页面或积木配色无效。")
+            if "chartPalette" in owner and (owner is schema or owner.get("type") not in ("chart-deck", "mini-chart")
+                                             or not valid_color_set(owner["chartPalette"])):
+                raise ValueError("图表配色无效。")
+        if any(isinstance(b,dict) and b.get("type") in ("layer-canvas","ui-collection") for b in schema["blocks"]):
+            from . import media
+            media.check_page(self,conn,page_id,schema)
         now = utc_now_iso()
         name = str(schema.get("name") or page_id)[:80]
         schema_txt = json.dumps(schema, ensure_ascii=False)
@@ -1541,6 +1553,8 @@ class CanvasStore:
     _frozen_plugins = None
 
     library_files = None
+    side_libraries = None
+    isolated_libraries = False
 
     def with_frozen_plugins(self, rows, files=None):
         view = copy.copy(self)

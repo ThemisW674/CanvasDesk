@@ -165,7 +165,7 @@ def version_diff(db,pid,first,second):
     return dict(changes=changes,partial="模型字段" not in old or "模型字段" not in new)
 
 
-def dependencies(db,pages,library):
+def dependencies(db,pages,library,addons=None):
     """Read saved references, not a browser's currently mounted folders."""
     from . import flows, tasks
     from .registry import library_files
@@ -219,7 +219,10 @@ def dependencies(db,pages,library):
             plugin=cfg.get("pluginId")
             if source or cfg.get("externalView") or cfg.get("visualView"):
                 issue=""
-                if source and source not in known:
+                if source in (addons or {}):
+                    if not addons[source] or plugin not in addons[source].items:
+                        issue="请恢复本机附属包或重新绑定"
+                elif source and source not in known:
                     issue="来自本地目录，运行包未包含该目录"
                 elif plugin and plugin not in packs:
                     issue="附属库中找不到该插件"

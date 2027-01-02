@@ -56,6 +56,7 @@
       bar.append(act('数据源管理中心',()=>dataCenter('datasets'),'btn primary'),act('任务编排中心',()=>dataCenter()));
       infoRow(list,'数据源管理',connectors.length+' 个接入器 · 预览、导入与版本维护',
         act('数据源管理',sourcePanel),act('新建数据源',()=>sourceDesigner(),'btn primary'));
+      if(imageDesk)bar.append(act('项目图库',()=>imageDesk.open()));
       infoRow(list,'数据模型',Object.keys(report.models).length+' 张项目数据表',act('管理模型',modelPanel));
       infoRow(list,'接口管理',items.filter(x=>x.enabled).length+' / '+items.length+' 个后端接口已启用',
         act('启用与停用',()=>interfacePanel()),act('组件管理',()=>{desk.close();openMountManager()}));

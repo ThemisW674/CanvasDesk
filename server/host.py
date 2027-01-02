@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import ledger, access, flows, policy
+from . import ledger, access, flows, policy, media
 from contextlib import closing
 from . import source_docs
 from .app import CanvasDeskAPI, _json_response
@@ -72,9 +72,14 @@ def workspace(context):
         page = page.replace("<!--PROJECT_FORMS-->", forms, 1)
     modules = ["system.js"]
     if context["view"] in ("trial", "edit"):
+        modules.append("icon_picker.js")
+        css = Path(__file__).with_name("icon_picker.css").read_text("utf-8")
+        page = page.replace("</head>", "<style>"+css+"</style></head>", 1)
         modules.extend(["project_health.js","layout_trial.js","movie.js","recorder.js"])
         if context.get("designHub"):
             modules.append("design_hub.js")
+            if context.get("profileLibrary") and not context.get("team"):
+                modules.extend(["library_updates.js", "library_curation.js"])
             css = Path(__file__).with_name("design_hub.css").read_text("utf-8")
             page = page.replace("</head>", "<style>"+css+"</style></head>", 1)
     modules.insert(0, "studio.js")
@@ -83,6 +88,9 @@ def workspace(context):
             modules.extend(["source_designer.js", "datasets.js"])
         modules.append("task_board.js")
         if context["view"]=="edit":
+            modules.append("gallery.js")
+            css = Path(__file__).with_name("gallery.css").read_text("utf-8")
+            page = page.replace("</head>", "<style>"+css+"</style></head>", 1)
             modules.extend(["teaching.js","acceptance.js","development.js","ai_entry.js","agent.js", "planner.js", "flow_designer.js", "contracts.js","intelligence.js","backend_studio.js", "project_design.js", "graph_editor.js", "graph_flows.js"])
     studio = "\n".join(Path(__file__).with_name(name).read_text("utf-8") for name in modules)
     page = page.replace("/*STUDIO_MODULE*/", studio, 1)
@@ -203,6 +211,8 @@ class Host:
         api = CanvasDeskAPI(store)
         if not suffix or not suffix.startswith("/api/v1/"):
             return _json_response(404, {"error": "接口不存在"})
+        if suffix=="/api/v1/media" or suffix.startswith("/api/v1/media/"):
+            return media.serve(store,view,suffix,method,body,release,who)
         if suffix=="/api/v1/services" and method=="GET" and "admin" in who["permissions"]:
             from . import contracts
             return _json_response(200,dict(items=contracts.inventory(store,"api")))
@@ -286,6 +296,7 @@ class Host:
             pages=policy.filter_pages(pages,who)
             if method == "POST":
                 return run_saved_block(pages, json.loads(body), store, actor)
+            media.hide_unused_sources(pages)
             for _, _, cfg, code in server_blocks(pages):
                 del cfg["serverPy"]
                 cfg["serverKey"] = server_key(code)

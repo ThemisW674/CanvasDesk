@@ -76,6 +76,22 @@ class DesignTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 designs.check_kit(spec)
 
+    def test_studio_labels_and_icons_are_scoped(self):
+        kit=copy.deepcopy(self.kit)
+        item=kit["templates"][0]
+        symbol={"key":"round-page","shape":"round","d":"M6 4H18V20Z"}
+        item["symbols"]=[symbol]*(1+len(item["titles"]))
+        item["examples"]={"topics":[["栏目","采访","报道","配图"]]*6,"estimates":[6]*6}
+        designs.check_kit(kit,studio=True)
+        with self.assertRaises(ValueError):
+            designs.check_kit(kit)
+        for change in ({"symbols":[symbol]}, {"symbols":[dict(symbol,d="<svg/>")]*len(item["symbols"])},
+                       {"examples":dict(item["examples"],estimates=[-1]*6)},
+                       {"examples":dict(item["examples"],topics=[["栏目","https://host","b","c"]]*6)}):
+            bad=dict(kit,templates=[dict(item,**change)])
+            with self.assertRaises(ValueError):
+                designs.check_kit(bad,studio=True)
+
     def test_anonymous_rebuild(self):
         shape = dict(self.design,home=0,pages=[[
             dict(kind="filters", span=4, target=2, controls=[dict(mode="field", zone="row1-left")]),

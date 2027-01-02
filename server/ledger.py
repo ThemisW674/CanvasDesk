@@ -355,8 +355,32 @@ def _rankings(store, db, specs, names, numbers, source, params):
     return out
 
 
-def _choice_sets(store, db, specs, base, args, names, numbers):
-    """Use the same row scope as the ledger, independent of the current page and active filters."""
+def _distribution(store, db, col, source, params):
+    """Count the authorized, filtered population, with bounded output even for a continuous series."""
+    stats = store._fetchone(db, f"SELECT MIN({col}) AS lo,MAX({col}) AS hi,COUNT({col}) AS n,COUNT(*) AS total"+source,
+                            tuple(params))
+    missing = stats["total"]-stats["n"]
+    if not stats["n"]:
+        return dict(values=[], bins=[], missing=missing)
+    lo, hi = _plain(stats["lo"]), _plain(stats["hi"])
+    if lo == hi:
+        return dict(values=[lo, hi], bins=[[lo, hi, stats["n"]]], missing=missing)
+    # Keep small populations exact. For larger ones report both edges of each bucket,
+    # so partial intersections can be identified without sending individual rows.
+    if stats["n"] <= 256:
+        bucket = col
+    else:
+        expr = f"((CAST({col} AS DOUBLE PRECISION) - ?) / ? * 127)"
+        bucket = f"CAST({expr} AS INTEGER)" if store.engine=="sqlite" else f"FLOOR({expr})"
+        params = [lo, hi-lo, *params]
+    groups = store._fetchall(db, f"SELECT {bucket} AS bucket,MIN({col}) AS lo,MAX({col}) AS hi,COUNT(*) AS n"+
+                             source+" GROUP BY 1 ORDER BY 1", tuple(params))
+    return dict(values=[lo, hi], missing=missing,
+                bins=[[_plain(r["lo"]), _plain(r["hi"]), r["n"]] for r in groups if r["lo"] is not None])
+
+
+def _choice_sets(store, db, specs, base, args, names, numbers, profile_source):
+    """Ordinary choices stay unfiltered. A histogram excludes only its own range."""
     if not isinstance(specs, list) or len(specs) > 16:
         raise ValueError("每张表最多请求 16 组不同的候选项。")
     result = []
@@ -365,10 +389,18 @@ def _choice_sets(store, db, specs, base, args, names, numbers):
         if not (isinstance(keys, list) and 1 <= len(keys) <= 2
                 and all(isinstance(k, str) and k in names for k in keys) and len(set(keys)) == len(keys)):
             raise ValueError("请检查候选项字段。")
+        if "profile" in spec and (spec.get("bounds") is not True or not isinstance(spec["profile"],str)
+                                  or not 1 <= len(spec["profile"]) <= 128):
+            raise ValueError("请指定区间筛选器。")
         if spec.get("bounds"):
             if len(keys) != 1 or keys[0] not in numbers:
                 raise ValueError("区间需要一个数值字段。")
             col = names[keys[0]]
+            if "profile" in spec:
+                profile = spec["profile"]
+                stats = _distribution(store, db, col, *profile_source(profile, keys[0]))
+                result.append(dict(keys=keys, bounds=True, profile=profile, **stats))
+                continue
             row = store._fetchall(db, f"SELECT MIN({col}) AS lo, MAX({col}) AS hi FROM ({base}) AS src", args)[0]
             bounds = [_plain(row["lo"]), _plain(row["hi"])] if row["lo"] is not None else []
             result.append(dict(keys=keys, bounds=True, values=bounds))
@@ -383,6 +415,36 @@ def _choice_sets(store, db, specs, base, args, names, numbers):
     return result
 
 
+def _selected_rows(store, db, key, opts, ordered, params):
+    # Re-read the actual page using its normal scope and order. The browser sends
+    # only IDs and revisions. It cannot supply exported values or widen a query.
+    page, size = opts.get("page",1), opts.get("size",50)
+    records = opts["selection"]["records"]
+    if (type(page) is not int or not 1 <= page <= 10**8 or type(size) is not int or not 1 <= size <= 500
+            or not isinstance(records,list) or not 1 <= len(records) <= size):
+        raise ValueError("请重新选择本页记录。")
+    pick = set()
+    for r in records:
+        if (not isinstance(r,dict) or set(r)!={"id","version"} or type(r["id"]) not in (str,int)
+                or type(r["version"]) is not int or r["id"] in pick):
+            raise ValueError("记录编号或版本无效。")
+        pick.add(r["id"])
+    versions = {r["id"]:r["version"] for r in records}
+    offset = (page-1)*size
+    current = store._fetchall(db, "SELECT *"+ordered+" LIMIT ? OFFSET ?", (*params,size,offset))
+    selected = []
+    for i, row in enumerate(current):
+        rid = _plain(row.get("id", f"{key}_{offset+i}"))
+        if rid in versions:
+            if rid not in pick or versions[rid]!=row.get("_version",1):
+                raise ValueError("已选记录已变化，请刷新后重新选择。")
+            pick.remove(rid)
+            selected.append(row)
+    if pick:
+        raise ValueError("所选记录不在本页，请刷新后重新选择。")
+    return selected
+
+
 def query(store, key, opts, export=None, *, binding=None, event=None, projection=None):
     with transaction(store) as db:
         base, args, meta = _source(store, db, key, binding,event)
@@ -394,13 +456,18 @@ def query(store, key, opts, export=None, *, binding=None, event=None, projection
                              and (projection is None or c["key"] in projection)]
             if not meta["columns"]:
                 raise ValueError("没有可输出字段。")
-        meta.pop("_noExport",None)
+        denied = set(meta.pop("_noExport",[])) | restricted(store,key,"exportField")
+        meta["canExport"] = "export:"+key not in getattr(store,"blocked",()) and "*" not in denied and any(
+            col["key"] not in denied for col in meta["columns"])
+        meta["canDelete"] = bool(meta.get("writable") and meta.get("revision") and not (
+            restricted(store,key,"field") or restricted(store,key,"editField")))
         cols = meta["columns"]
         fields = meta.pop("_mappedKeys",None) or {c["key"]:c["key"] for c in cols}
         fields = {c["key"]:fields[c["key"]] for c in cols}
         names = {k:'"'+alias+'"' for k,alias in fields.items()}
         numbers = {c["key"] for c in cols if c["type"] == "number"}
         parts, params = [], list(args)
+        ranges = {}
         searches = opts.get("searches", [])
         if not isinstance(searches, list) or len(searches) > 64:
             raise ValueError("字段搜索条件无效。")
@@ -444,6 +511,8 @@ def query(store, key, opts, export=None, *, binding=None, event=None, projection
                 minimum = search["minValue"]
                 if field not in numbers or type(minimum) not in (int, float) or not math.isfinite(minimum):
                     raise ValueError("滑块需要数值字段和有效下限。")
+                if search.get("slot") == "amount" and isinstance(search.get("owner"), str) and "maxValue" in search:
+                    ranges[search["owner"], field] = len(parts), len(params)
                 parts.append(names[field] + " >= ?")
                 params.append(minimum)
                 if "maxValue" in search:
@@ -491,7 +560,17 @@ def query(store, key, opts, export=None, *, binding=None, event=None, projection
                                                 " THEN 1 END) AS yr"+source, (year, *params))
             if not period["all"]:
                 source += (" AND " if parts else " WHERE ") + test
+                parts.append(test)
                 params.append(year)
+
+        def profile_source(owner, field):
+            if (owner, field) not in ranges:
+                return source, params
+            i, j = ranges[owner, field]
+            rest = parts[:i]+parts[i+2:]
+            sql = " FROM (" + base + ") AS src" + (" WHERE "+" AND ".join(rest) if rest else "")
+            return sql, params[:j]+params[j+2:]
+
         sort = opts.get("sort") or {}
         order = []
         if opts.get("group") in names:
@@ -505,6 +584,22 @@ def query(store, key, opts, export=None, *, binding=None, event=None, projection
             if not keys:
                 raise ValueError("请选择要导出的数据列。")
             labels = {c["key"]: c["label"] for c in cols}
+            if "selection" in opts:
+                sel = opts["selection"]
+                if not isinstance(sel,dict) or set(sel) not in ({"total"},{"records"}):
+                    raise ValueError("请选择本页记录或全部筛选结果。")
+                if meta.get("kind")=="connector":
+                    stamp = meta["dataset"]
+                    if opts.get("snapshot") != [stamp.get("batch") or "",stamp.get("updatedAt") or "",stamp.get("revision")]:
+                        raise ValueError("数据快照已变化，请刷新后重新选择。")
+                elif key!="ds_projects" and not meta.get("revision"):
+                    raise ValueError("当前来源不支持核对所选记录版本。")
+                if "records" in sel:
+                    selected = _selected_rows(store, db, key, opts, ordered, params)
+                    return download(export, [labels[k] for k in keys], ([r[fields[k]] for k in keys] for r in selected))
+                if (type(sel["total"]) is not int or sel["total"]<1 or sel["total"] !=
+                        store._fetchone(db,"SELECT COUNT(*) AS n"+source,tuple(params))["n"]):
+                    raise ValueError("筛选数量已变化，请刷新后重新确认。")
             cur = db.cursor()
             cur.execute(store._ph("SELECT "+",".join(names[k] for k in keys) + ordered), tuple(params))
             return download(export, [labels[k] for k in keys], ([r[fields[k]] for k in keys] for r in cur))
@@ -560,7 +655,7 @@ def query(store, key, opts, export=None, *, binding=None, event=None, projection
         return dict(meta, id=key, engine=store.engine, defaultPinned={cols[0]["key"]:"left"}, sqlPreview="服务端分页",
                     rows=clean, total=counts["n"], page=page, size=size, totals=totals, facets=facets, rankings=rankings,
                     duplicates=duplicates, periodCounts=period_counts,
-                    choiceSets=_choice_sets(store, db, opts.get("choiceSets", []), base, args, names, numbers))
+                    choiceSets=_choice_sets(store, db, opts.get("choiceSets", []), base, args, names, numbers, profile_source))
 
 
 def download(fmt, labels, rows):

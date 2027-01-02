@@ -11,7 +11,7 @@ import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import ledger, access, flows, tasks, source_docs, policy, migrations
+from . import ledger, access, flows, tasks, source_docs, policy, migrations, media
 from .app import _json_response
 from .db import ROOT_DIR, CanvasStore
 from .host import Host, workspace
@@ -68,6 +68,7 @@ def restore(store, release, root, *, rollback_from=None):
             sql = "INSERT INTO "+table+" ("+",".join(columns)+") VALUES ("+",".join("?" for _ in columns)+")"
             db.cursor().executemany(store._ph(sql), (tuple(row[k] for k in columns) for row in rows))
         db.execute("UPDATE cd_flows SET seconds=0, next_at=0")
+        media.restore(store,db,json.loads(release["pages"]),ROOT_DIR)
         ledger.restore_checks(store, db)
         # Runtime choices survive upgrade. Never import development schedules.
         available=tasks.blocks(json.loads(release["pages"]),db)

@@ -80,7 +80,7 @@
     function matches(item){
       const kind=item.dataset.add;
       const f=item.dataset.family||({'chart-deck':'指标图表',toolbar:'交互工具栏','ui-collection':'图片集合'})[kind];
-      return mountedSamples.filter(s=>family(s)===f||(!f&&item.cdPresets?.includes(s.preset)));
+      return mountedSamples.filter(s=>presetListed(s.preset)&&(family(s)===f||(!f&&item.cdPresets?.includes(s.preset))));
     }
     function drawer(item,gallery){
       const found=matches(item);
@@ -167,7 +167,7 @@
       const kind=state.origin?.via||'local';
       const label=kind==='github'&&lastFetch?.revision===state.revision?lastFetch.label:viaNames[kind];
       return (state.kit?k.name:'内置精选')+' · '+(tab==='home'?k.templates.length+' 套模板':k.samples.length+' 个样板')+
-        (state.kit?'　'+label:'');
+        (tab==='home'&&starters().length?' · 附属库 '+starters().length+' 套':'')+(state.kit?'　'+label:'');
     }
     function importer(){
       const mode=state.origin?.via,team=!!state.connection.peer&&!state.connection.official;
@@ -218,9 +218,14 @@
       panel.hidden=!opening;
       button.setAttribute('aria-expanded',String(opening));
     }
+    const starters=()=>state.project&&typeof studioKit!=='undefined'&&studioKit?.templates||[];
     function kits(){
       const k=state.kit||state.builtin;
-      paint(packTitle(),kitBar(),`<div class="dh-grid dh-tiles">${k.templates.map((t,i)=>
+      const optional=starters().map((t,i)=>
+        '<button type="button" class="dh-card" data-hub="studio" data-i="'+i+'">'+miniature(t.design)+
+        '<span><strong>'+esc(t.name)+'</strong><small>附属库 · '+t.titles.length+' 页</small></span>'+
+        '<span class="dh-caption">'+esc(t.desc)+'</span></button>').join('');
+      paint(packTitle(),kitBar(),`<div class="dh-grid dh-tiles">${optional}${k.templates.map((t,i)=>
         `<button type="button" class="dh-card" data-hub="template" data-i="${i}">
           ${miniature(t.design)}<span><strong>${esc(t.name)}</strong><small>${t.titles.length} 页 · ${layouts[t.design.layout]}</small></span>
           <span class="dh-caption">${esc(t.desc)}</span></button>`).join('')||sub('本次只导入了积木样板。')}</div>`);
@@ -260,7 +265,8 @@
         const {revision}=await write('mount',{kit:'builtin'});
         state.revision=revision;state.kit=state.builtin;selection.source='kit';
       }
-      const gallery=source==='shared'?{design:item.design}:{kit:item.id};
+      const gallery=source==='studio'?{studio:item,version:studioKit.revision}:
+        source==='shared'?{design:item.design}:{kit:item.id};
       const result=await call({op:'create',project:{gallery,confirm:true,name,revision:state.revision,
         engine:$h('#dhDb').value,port:port.value?Number(port.value):null,demo:$h('#dhDemo').checked}});
       if(trial){trialLeaving=true;clearTimeout(trialTimer);}
@@ -278,7 +284,7 @@
         const category=$h('#dhFamily').value,term=$h('#dhFind').value.toLowerCase().trim();
         $h('#dhSamples').innerHTML=list.map((s,i)=>{
           const f=family(s),ok=available[s.preset]===s.version;
-          if((category&&f!==category)||![s.name,s.desc,f,s.preset].join(' ').toLowerCase().includes(term))return '';
+          if(!presetListed(s.preset)||(category&&f!==category)||![s.name,s.desc,f,s.preset].join(' ').toLowerCase().includes(term))return '';
           return `<button data-hub="sample" data-i="${i}" class="dh-card"><small>${esc(f)} · ${s.span} 栅格</small>
             <strong>${esc(s.name)}</strong><span class="dh-caption">${esc(s.desc)}</span>
             <em>${!state.kit?'使用内置样板 ›':ok?'配置预设 ›':'需挂载进阶库 ›'}</em></button>`;
@@ -287,8 +293,12 @@
       $h('#dhFind').oninput=$h('#dhFamily').onchange=filter;
       filter();
     }
+    function referenceList(){
+      const saved=state.refs.map(r=>[r.name,'个人收藏',r.url]);
+      return saved.concat(state.references.filter(([, ,url])=>!saved.some(r=>r[2]===url)));
+    }
     function refs(){
-      const list=state.refs.map(r=>[r.name,'个人收藏',r.url]).concat(state.references);
+      const list=referenceList();
       paint('设计参考',btn('new-ref','＋ 添加网址',true),
         `<div class="dh-grid dh-many">${list.map(([name,type,url],i)=>
           `<section class="dh-card"><small>${esc(type)}</small><strong>${esc(name)}</strong>
@@ -371,7 +381,7 @@
           if(pos)group.at=at(pos);
           groups.push(group);
         }
-        const frame={groups,paint:colors(page.paint,['canvas','nav','heading','header','footer'])};
+        const frame={groups,paint:colors(pageColors(page),['canvas','nav','heading','header','footer'])};
         if(page.canvasInsets)frame.insets=Object.fromEntries(pageSides.map(k=>[k,clamp(page.canvasInsets[k],0,4096,0)]));
         return frame;
       });
@@ -386,7 +396,7 @@
               ['chart-deck','mini-chart'].includes(b.type)?(c.groupBy==='team'?'team':'status'):'placeholder';
             const unit={kind,span:clamp(b.span,1,12,12)};
             if(b.type==='fin-grid'){
-              if(TABLE_PRESETS.some(t=>t.id===c.tablePreset))unit.skin=c.tablePreset;
+              if(TABLE_PRESETS.some(t=>t.id===c.tablePreset)&&!/^T1[1-4]$/.test(c.tablePreset))unit.skin=c.tablePreset;
               if(['compact','comfortable','standard'].includes(c.density))unit.density=c.density;
               unit.height=clamp(c.height,100,2400,350);
             }else if(['team','status','filters','counts'].includes(kind)){
@@ -418,7 +428,7 @@
               if(spec.choices?.includes(n)||(spec.integer&&Number.isInteger(n)&&n>=spec.integer[0]&&n<=spec.integer[1]))style[k]=n;
             }
             if(Object.keys(style).length)unit.style=style;
-            const paint=colors(b.paint,['whole','title','head','rows','base','sum','actions','tools','foot']);
+            const paint=colors(b.paint,['whole','title','head','rows','base','sum','actions','tools','foot',...Object.keys(chartColors)]);
             if(Object.keys(paint).length)unit.paint=paint;
             return unit;
           });
@@ -750,7 +760,7 @@
     }
     async function action(button){
       const {hub:key,i,key:next}=button.dataset;
-      const ref=state?.refs[i],url=ref?.url||state?.references[i-state.refs.length]?.[2];
+      const url=['copy','visit','forget'].includes(key)?referenceList()[i]?.[2]:null;
       const pack=state?.kit||state?.builtin;
       if(['close','tab','back','connection','compose'].includes(key)&&!discard())return;
       switch(key){
@@ -770,6 +780,7 @@
         case 'mount':return mount('builtin');
         case 'unmount':return mount(null);
         case 'kit-file':return fileJSON('canvasdesk.cdkit.json',pack);
+        case 'studio':return template(starters()[i],'studio');
         case 'template':return template(pack.templates[i],state.kit?'kit':'builtin');
         case 'page':return drawPage(Number(i));
         case 'create':return create();

@@ -1,13 +1,38 @@
 name: Desktop trial
 on:
   workflow_dispatch:
+    inputs:
+      check_published:
+        description: Test an online upgrade from 0.9.46 to the latest published build
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ['.github/workflows/desktop.yml']
 permissions:
   contents: read
 jobs:
+  verify-upgrade:
+    if: ${{ inputs.check_published }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r desktop/requirements.txt
+      - run: python -B scripts/check_public_upgrade.py
   package:
+    if: ${{ !inputs.check_published }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,11 +68,12 @@ jobs:
           with zipfile.ZipFile(archive) as z:
               assert not z.testzip()
               forbidden = {"canvasdesk data", "backups", "storage.json", "toolbar-preferences.json",
-                           "trial-drafts.json", "ai-edit-rules.json", "design-hub.json", "community-outbox.json"}
+                           "trial-drafts.json", "ai-edit-rules.json", "design-hub.json", "community-outbox.json",
+                           "library-hidden.json", "library-archive.json", "storage", "catalog.db"}
               for name in z.namelist():
                   parts = pathlib.PurePosixPath(name.lower()).parts
                   assert forbidden.isdisjoint(parts) and not any(part.startswith(("private-", ".env")) for part in parts), name
-                  assert not name.lower().endswith((".db", ".sqlite", ".sqlite3", ".log", ".pem", ".key", ".p12")), name
+                  assert not name.lower().endswith((".db", ".sqlite", ".sqlite3", ".log", ".pem", ".key", ".p12", ".cdlocal", ".cdblock", ".aes")), name
               assert any(n.endswith("/CanvasDesk.exe" if win else "/MacOS/CanvasDesk") for n in z.namelist())
               prefix, = [n.removesuffix("server/host.py") for n in z.namelist() if n.endswith("/server/host.py")]
               assert z.read(prefix + "desktop-channel.txt") == b"public"
@@ -64,7 +90,8 @@ jobs:
                       if rel != "docs/learn.html" and rel.startswith(("extensions/", "server/", "scripts/runtime/", "templates/", "prototypes/", "docs/")):
                           assert rel in tracked and z.read(name) == pathlib.Path(rel).read_bytes(), rel
               assert not any(n.startswith(prefix + "extensions/") for n in z.namelist())
-              assert z.read(prefix + "server/model_rules.py") == pathlib.Path("server/model_rules.py").read_bytes()
+              for rel in ("server/model_rules.py", "server/gallery.js", "server/library_updates.js", "server/library_curation.js"):
+                  assert z.read(prefix + rel) == pathlib.Path(rel).read_bytes()
           host, = dist.rglob("canvasdesk-host.exe" if win else "canvasdesk-host")
           # Check the distributed host without CI-specific TLS overrides.
           import os

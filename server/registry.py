@@ -69,12 +69,21 @@ def _resolve_local_manifest_path(raw_path: str) -> Path:
     return p
 
 
+def legacy_source(source):
+    return (source.get("enabled") and source.get("kind") == "local_dir" and
+            _resolve_local_manifest_path(source["url"]) == ROOT_DIR / "extensions/private-registry.json")
+
+
 def is_private_pack(store: Any, record: dict[str, Any]) -> bool:
     """Only a matching installation from the enabled local private registry gets its helpers."""
     if record.get("locallyModified") or not record.get("installedSha256"):
         return False
     source = store.get_registry_source_secret(record["sourceId"])
-    if not source or not source["enabled"] or source["kind"] != "local_dir":
+    siblings = getattr(store, "side_libraries", None)
+    if siblings is not None and (record["sourceId"] in siblings or getattr(store, "isolated_libraries", False)):
+        library = siblings.get(record["sourceId"])
+        return bool(library and (not source or legacy_source(source)) and library.matches(record))
+    if not source or not legacy_source(source):
         return False
     manifest = _resolve_local_manifest_path(source["url"])
     if manifest != ROOT_DIR / "extensions/private-registry.json" or not manifest.is_file():
@@ -392,8 +401,8 @@ def enable_local_pack(store, item_id, digest):
     raise ValueError("服务端未提供同版组件，不能从浏览器安装代码。")
 
 
-def signed_manifest(files):
-    """Authenticate the public index before resolving any of its asset names."""
+def authenticated_manifest(files):
+    """Authenticate bytes before interpreting any asset metadata."""
     import base64
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -406,17 +415,93 @@ def signed_manifest(files):
         raw = files["registry.json"].encode()
         key = Ed25519PublicKey.from_public_bytes(base64.b64decode("6omDiznzQM/A2QpIfo03ajbH84wqVBqrHCOgMtAn9Ok="))
         key.verify(base64.b64decode(files["runtime.sig"].strip(), validate=True), raw)
-        manifest = json.loads(raw)
+        return json.loads(raw)
+    except (InvalidSignature, KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValueError("进阶库签名、宿主版本或文件校验失败，请核对来源及客户端版本。") from exc
+
+
+def valid_color_set(item):
+    """A saved palette is inert data and remains usable without its signed source."""
+    if not isinstance(item, dict) or set(item) != {"id", "name", "use", "colors", "series"}:
+        return False
+    key, colors, series = item["id"], item["colors"], item["series"]
+    return (isinstance(key, str) and key != "inherit" and re.fullmatch(r"[a-z][a-z0-9-]{0,39}", key) is not None
+            and all(isinstance(item[k], str) and re.fullmatch(r"[^<>\x00-\x1f]{1,30}", item[k]) for k in ("name", "use"))
+            and isinstance(colors, dict) and set(colors) == {"accentColor", "sidebarBg", "canvasBg", "surfaceBg"}
+            and isinstance(series, list) and len(series) == 6
+            and all(isinstance(h, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", h) for h in [*colors.values(), *series]))
+
+
+def valid_studio_preset(item, schemes):
+    """Declarative choices only. Renderers are part of the signed runtime, never the project."""
+    required = {"id", "name", "property", "types", "fields", "version", "hint"}
+    if not isinstance(item, dict) or not required <= item.keys() <= required | {"palette"}:
+        return False
+    kinds, fields = item["types"], item["fields"]
+    return (item["property"] in ("patternView", "patternStyle", "patternMotion", "patternAction")
+            and isinstance(item["id"], str) and item["id"] != "inherit"
+            and re.fullmatch("[a-z][a-z0-9-]{0,39}", item["id"]) is not None
+            and type(item["version"]) is int and item["version"] == 1
+            and all(isinstance(item[k], str) and re.fullmatch(r"[^<>\x00-\x1f]{1,120}", item[k]) for k in ("name", "hint"))
+            and isinstance(kinds, list) and 1 <= len(kinds) <= 32
+            and all(isinstance(k, str) and re.fullmatch(r"\*|[a-z][a-z0-9-]{0,47}", k) for k in kinds)
+            and isinstance(fields, list) and all(k in ("label","value","group","date","peer") for k in fields)
+            and len(fields) == len(set(fields))
+            and ("palette" not in item or item["property"] == "patternStyle" and isinstance(item["palette"], str)
+                 and item["palette"] in schemes))
+
+
+def valid_design_preset(item, schemes):
+    """Only existing UI operations without IDs, records, bindings, actions with side effects or scripts."""
+    if (not isinstance(item,dict) or set(item)!={"id","type","name","version","layers"}
+            or not isinstance(item["id"],str) or not re.fullmatch("[a-z][a-z0-9-]{0,39}",item["id"])
+            or not isinstance(item["name"],str) or not re.fullmatch(r"[^<>\x00-\x1f]{1,30}",item["name"])
+            or type(item["version"]) is not int or item["version"]!=1 or item["type"] not in ("fin-grid","ui-interval")):
+        return False
+    layers=item["layers"]
+    if not isinstance(layers,dict) or set(layers)!={"look","palette","motion","action"}:
+        return False
+    def props(key,*values):
+        return [dict(op="set_property",property=key,part="self",value=v) for v in values]
+    table=item["type"]=="fin-grid"
+    look=([dict(op="set_density",density=d) for d in ("compact","standard","comfortable")]
+          if table else props("rangeView","plain","bars","line"))
+    action=props("selectionTools","auto","off") if table else props("rangeApply","release","confirm")
+    return (layers["look"] in look and layers["action"] in action
+            and layers["palette"] in [dict(op="set_palette",scope="block",scheme=s) for s in schemes]
+            and layers["motion"] in [dict(op="set_motion",part="self",recipe=m)
+                                     for m in ("soft","crisp","glow","inherit","off")])
+
+
+def signed_manifest(files):
+    """Public installs accept a single core catalog and never accept server helpers."""
+    manifest = authenticated_manifest(files)
+    try:
         runtime = manifest["runtime"]
         minimum = tuple(map(int, manifest.get("minHostVersion", "0.0.0").split(".")))
         if (manifest["registryId"] != "canvasdesk_advanced" or runtime["apiVersion"] != 1
-                or len(minimum) != 3 or minimum > (0, 9, 46)):
+                or len(minimum) != 3 or minimum > (0, 9, 52)):
             raise ValueError("请升级 CanvasDesk 后再安装此版本")
+        colors = manifest.get("colorLibrary", [])
+        if (not isinstance(colors, list) or len(colors) > 64 or not all(map(valid_color_set, colors))
+                or len({c["id"] for c in colors}) != len(colors)):
+            raise ValueError("配色库无效。")
+        patterns = manifest.get("studioPresets", [])
+        if (not isinstance(patterns, list) or len(patterns) > 96
+                or patterns and "studio-presets.js" not in runtime["modules"]
+                or not all(valid_studio_preset(p, {c["id"] for c in colors}) for p in patterns)
+                or len({p["id"] for p in patterns}) != len(patterns)):
+            raise ValueError("附属预设目录无效。")
+        recipes = manifest.get("designPresets", [])
+        if (not isinstance(recipes,list) or len(recipes)>32
+                or not all(valid_design_preset(r,{p["id"] for p in colors}) for r in recipes)
+                or len({r["id"] for r in recipes})!=len(recipes)):
+            raise ValueError("组合预设无效。")
         catalog, = runtime["catalogs"]
         if catalog.get("optional") or catalog["file"] != "core-registry.json":
             raise ValueError("仅支持公开目录")
         return manifest
-    except (InvalidSignature, KeyError, TypeError, AttributeError, ValueError) as exc:
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValueError("进阶库签名、宿主版本或文件校验失败，请核对来源及客户端版本。") from exc
 
 

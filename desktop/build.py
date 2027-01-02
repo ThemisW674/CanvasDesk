@@ -43,7 +43,7 @@ def assets(target):
     files+=["server/"+s for s in ("__init__.py","policy.py","access.py","action_contracts.py","document_flow.py","flows.py","datasets.py","tasks.py","login.html","host.py",
         "runtime.py","migrations.py","contracts.py","operations.py","launch.py","app.py","plugins.py","registry.py","pack_services.py","capabilities.py",
         "ai_gateway.py","ledger.py","connectors.py", "model_client.py", "source_docs.py", "source_designer.js","datasets.js","task_board.js", "db.py","studio.js","system.js","project_center.html","project_health.js","layout_trial.js","movie.js","recorder.js","teaching.js","contracts.js","intelligence.js","backend_studio.js","project_design.js","graph_editor.js","graph_flows.js","backend_studio.py","acceptance.js","development.js","ai_entry.js","agent.js","planner.js","flow_designer.js")]
-    files+=["server/design_hub.js","server/design_hub.css","templates/workbenches.cdkit.json"]
+    files+=["server/gallery.js","server/gallery.css","server/media.py","server/icon_picker.js","server/icon_picker.css","server/design_hub.js","server/design_hub.css","server/library_updates.js","server/library_curation.js","templates/workbenches.cdkit.json"]
     files+=["scripts/runtime/"+s for s in ("Dockerfile",".dockerignore","build.sh","README.md","build-desktop.py","desktop_entry.py","viewer.swift")]
     library=ROOT/"templates"/"showcase.json"
     if library.is_file() and not library.is_symlink():

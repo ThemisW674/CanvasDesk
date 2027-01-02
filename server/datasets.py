@@ -287,10 +287,10 @@ def fetch_pages(rec, plan, url, paging, allow_empty=False):
 
 
 # Transient, process-local phase. A preview has no run id and never enters the board.
-validating = set()
+validating = {}
 
 
-def prepare(store, node, run_id=None):
+def prepare(store, node, run_id=None, on_check=None):
     rec, plan = binding(store,node["source"],node["binding"])
     rules = node["rules"]
     previous, base = store.read_source_rows(node["binding"])
@@ -303,12 +303,14 @@ def prepare(store, node, run_id=None):
         url = cursor_url(url,rules["sinceParam"],cursor)
     rows, pages = fetch_pages(rec,plan,url,rules["paging"],allow_empty=bool(cursor))
     if run_id:
-        validating.add(run_id)
+        validating[run_id]=time.time()
     try:
+        if run_id and on_check:
+            on_check(validating[run_id])
         result, report = inspect_rows(rows,previous,rules,tasks.timestamp()[:10])
     finally:
         if run_id:
-            validating.discard(run_id)
+            validating.pop(run_id,None)
     report.update(cursor=cursor,pages=pages)
     return dict(rows=result, base=base, report=report)
 

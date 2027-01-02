@@ -18,9 +18,9 @@ from urllib.parse import urlsplit
 from server import ledger, access, flows, assistant, development, acceptance, connectors, datasets, source_docs, policy, project_health, site_plan, workbench_plan
 from server.agent import AgentBridge, SERIES_CHARTS, plain, property_spec, valid_part_style
 from server.ai_gateway import design_book
-from server import version_notes, designs, design_hub, public_resources, community_outbox
-from server.registry import library_files, is_private_pack, verify_library, enable_pinned_pack
-from server.local_library import Shelf
+from server import icons, media, version_notes, designs, design_hub, public_resources, community_outbox, curation
+from server.registry import sha256_bytes, library_files, is_private_pack, verify_library, enable_pinned_pack, valid_color_set
+from server.local_library import Shelf, digest
 from server.app import _json_response
 from server.db import CanvasStore, EDITOR_ASSETS, ROOT_DIR, utc_now_iso, valid_feedback
 
@@ -69,6 +69,16 @@ def effective_link_count(page):
 def application_json(app):
     if not isinstance(app, dict) or len(json.dumps(app)) > 512_000:
         raise ProjectError("项目设置格式错误或过大。")
+    if "colorSet" in app and not valid_color_set(app["colorSet"]):
+        raise ProjectError("项目配色无效。")
+    shared = app.get("shellPaint", {})
+    if (not isinstance(shared, dict) or set(shared) - {"nav", "header", "footer"} or
+            any(not isinstance(style, dict) or set(style) - {"bg", "text", "edge"} or
+                any(not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{8}|inherit", color)
+                    for color in style.values()) for style in shared.values())):
+        raise ProjectError("请检查项目菜单、页眉和页脚的填色。")
+    if not icons.valid_menu(app.get("navigationIcons", {})):
+        raise ProjectError("项目图标格式不正确，请从图标库重新选择。")
     if app.get("layout", "side") not in ("side", "top", "article", "float", "board", "split"):
         raise ProjectError("未知应用布局。")
     if type(app.get("revision", 0)) is not int:
@@ -139,21 +149,39 @@ def project_library(row, local_files):
         return {"repo": "local/profile", "files": local_files}
 
 
+def uses_workbench(cfg):
+    """Recognise extension settings even when applied directly, without a preset ID."""
+    return (cfg.get("tablePreset") in ("T11", "T12", "T13", "T14")
+            or any(value in ("microbar", "sparkline", "tokens", "people", "change", "money", "inspect")
+                   for value in (cfg.get("fieldViews") or {}).values())
+            or "mediaItems" in cfg or cfg.get("rankStyle")=="ring" or "filterSet" in cfg or cfg.get("stateArt") in ("auto", "quiet")
+            or isinstance(cfg.get("board"), dict) and cfg["board"].get("presentation") in ("track","inbox")
+            or any(c.get("decoration") not in (None, "", "plain") for c in cfg.get("cards") or [] if isinstance(c, dict))
+            or any(c.get("buttonFeedback") not in (None, "", "default")
+                   for c in cfg.get("controls") or [] if isinstance(c, dict)))
+
+
 def publication_library(row, pages, template, local_files=None):
     """Lock signed display components even when the desktop mount is browser-local."""
     pinned = project_library(row, local_files)
     if pinned and pinned["repo"] == "local/profile" and template:
         raise ProjectError("本机独立库不能随公开模板导出。请切换到通用库或移除依赖。")
-    blocks, charts = [], []
+    blocks, charts, workbench, distribution = [], [], False, False
+    patterns = []
     for page in pages.values():
         for block in page.get("blocks", []):
             cfg = block.get("config") or {}
+            workbench |= uses_workbench(cfg)
+            patterns.extend((k, cfg[k], block.get("type")) for k in
+                            ("patternView","patternStyle","patternMotion","patternAction") if cfg.get(k))
+            if block.get("type")=="ui-interval" and (cfg.get("direction") or {}).get("params",{}).get("rangeView") in ("bars","line"):
+                distribution = True
             if (cfg.get("externalView") is True or cfg.get("visualView") is True or
                     block.get("type")=="data-view" and (cfg.get("board") is not None or cfg.get("viewMode")=="task-board")):
                 blocks.append(block)
             if block.get("type") == "chart-deck" and str(cfg.get("chartType")) in SERIES_CHARTS:
                 charts.append(cfg["chartType"])
-    if not blocks and not charts:
+    if not blocks and not charts and not workbench and not distribution and not patterns:
         if pinned:
             verify_library(pinned.get("files"))
         return pinned
@@ -162,11 +190,23 @@ def publication_library(row, pages, template, local_files=None):
     files = pinned["files"] if pinned else library_files()
     manifest = json.loads(files["registry.json"])
     capabilities = manifest.get("capabilities", {})
+    if distribution and not any("rangeView" in g.get("directions",{}).get("ui-interval",{}).get("params",{})
+                                for g in manifest.get("groups",[])):
+        raise ProjectError("当前页面使用了分布筛选，请挂载支持该预设的通用库后再发布。")
+    for prop, value, kind in patterns:
+        if not any(p["property"] == prop and p["id"] == value and ("*" in p["types"] or kind in p["types"])
+                   for p in manifest.get("studioPresets", [])):
+            raise ProjectError("当前页面使用了附属预设，请挂载相应版本的通用库后再发布。")
+    if workbench and "workbench-kit.js" not in manifest.get("runtime", {}).get("hashes", {}):
+        raise ProjectError("当前项目使用了工作台样式预设，请先挂载支持这些预设的通用库。")
     for block in blocks:
         flag = "boardView" if block.get("type")=="data-view" else (
             "externalView" if block["config"].get("externalView") else "visualView")
         if not capabilities.get(block.get("type"), {}).get(flag):
             raise ProjectError("当前进阶库缺少展示积木，请先核对挂载版本。")
+    if any("mediaItems" in (b.get("config") or {}) for p in pages.values() for b in p.get("blocks", [])):
+        if "ui-kit.js" not in files:
+            raise ProjectError("请挂载支持图片集合的通用库后再发布。")
     available = set(manifest.get("seriesCharts", []))
     if not available.issuperset(charts):
         raise ProjectError("当前进阶库缺少所需图表，请先核对挂载版本。")
@@ -182,7 +222,7 @@ def publication_library(row, pages, template, local_files=None):
     return pinned or {"repo": "local/desktop", "files": files}
 
 
-def transfer(source, target, include_data, definitions):
+def transfer(source, target, include_data, definitions, pages=None):
     """Copy only approved tables, in one consistent read and one target transaction."""
     with source._lock, closing(source._connect()) as src, closing(target._connect()) as dst:
         src.execute("BEGIN" if source.engine == "sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -206,11 +246,12 @@ def transfer(source, target, include_data, definitions):
                 dst.execute(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
                             f"COALESCE(MAX(id), 1), COUNT(*) > 0) FROM {table}")
         dst.execute("UPDATE cd_flows SET seconds=0, next_at=0")
+        media.freeze(source,src,target,dst,pages or {})
         ledger.restore_checks(target, dst)
         dst.commit()
     # Keep verified local helpers usable in a clean or copy release without copying connector secrets.
     for plugin in source.list_plugins():
-        if is_private_pack(source, plugin):
+        if plugin["sourceId"] not in (source.side_libraries or {}) and is_private_pack(source, plugin):
             target.save_registry_source(plugin["sourceId"], {
                 "kind": "local_dir", "name": "本机业务积木", "url": "extensions/private-registry.json"
             })
@@ -301,6 +342,8 @@ class ProjectCenter(Host):
             try:
                 self.stores[key] = CanvasStore(self.pg_url if pg else "sqlite:///" + str(path),
                     namespace="cd_" + key if pg else "", initialize=create, seed_demo=demo)
+                self.stores[key].isolated_libraries = self.local_files is not None
+                self.stores[key].side_libraries = {}
                 ledger.initialize(self.stores[key])
                 flows.initialize(self.stores[key])
                 if not create:
@@ -308,6 +351,7 @@ class ProjectCenter(Host):
                         row = db.execute("SELECT block_library, application FROM projects WHERE id=?", (key,)).fetchone()
                     if row:
                         self.stores[key].library_files = (project_library(row, self.local_files) or {}).get("files")
+                        self.stores[key].side_libraries = self.shelf.addons.selected(json.loads(row["block_library"] or "{}"))
             except Exception as exc:
                 self.stores.pop(key, None)
                 raise ProjectError("数据库无法打开，请检查驱动、连接和独立模式创建权限。") from exc
@@ -486,13 +530,25 @@ class ProjectCenter(Host):
             raise ProjectError("请补全流程节点和模型字段后重试。") from exc
         return models, plans
 
-    def create(self, db, data):
+    def create(self, db, data, *, source_project=None):
         name = str(data.get("name") or "").strip()
         engine, port = data.get("engine"), data.get("port")
         if not 1 <= len(name) <= 60 or engine not in ("sqlite", "postgresql"):
             raise ProjectError("请输入项目名称并选择数据库。")
         if port is not None and (type(port) is not int or not 1024 <= port <= 65535):
             raise ProjectError("独立端口须为 1024 至 65535 的整数。")
+        pinned = None
+        choice = data.get("gallery")
+        if isinstance(choice, dict) and "studio" in choice:
+            if not source_project:
+                raise ProjectError("请从已挂载通用样式的项目打开设计广场。")
+            origin = db.execute("SELECT block_library, application FROM projects WHERE id=?", (source_project,)).fetchone()
+            pinned = origin and project_library(origin, self.local_files)
+            if not pinned or "workbench-kit.js" not in pinned["files"]:
+                raise ProjectError("请先挂载含工作台样式的签名通用库。")
+            verify_library(pinned["files"])
+            if choice.get("version") != json.loads(pinned["files"]["registry.json"])["registryVersion"]:
+                raise ProjectError("挂载版本已变化，请重新打开设计广场。")
         item = design_hub.template(self, data) if "gallery" in data else None
         initial = data.get("application", {})
         if not isinstance(initial, dict):
@@ -529,6 +585,8 @@ class ProjectCenter(Host):
             if item:
                 model = designs.seed_model(store, item, data.get("demo") is True)
                 pages, _ = designs.build(item, model)
+                if pinned:
+                    store.library_files = pinned["files"]
             for key, page in pages.items():
                 store.save_page(key, page, "工作区初始画布")
             for model in models:
@@ -537,6 +595,10 @@ class ProjectCenter(Host):
                 flows.design(store, flow, {}, actor="trial", start_paused=True)
             db.execute("INSERT INTO projects (id,name,engine,port,created,application) VALUES (?,?,?,?,?,?)",
                        (pid, name, engine, port, utc_now_iso(), app))
+            if pinned:
+                # A fresh library lock. Never clone credentials, helper grants, private mounts or source rows.
+                state = dict(current=pinned, revision=secrets.token_hex(12))
+                db.execute("UPDATE projects SET block_library=? WHERE id=?",(json.dumps(state,ensure_ascii=False),pid))
             db.commit()
         except Exception:
             if pid in self.ports:
@@ -579,7 +641,20 @@ class ProjectCenter(Host):
         blockers.extend(cases["blockers"])
         library=project_library(row, self.local_files)
         with self.project_reader(pid) as (conn,_):
-            refs=version_notes.dependencies(conn,pages,library)
+            refs=version_notes.dependencies(conn,pages,library,store.side_libraries)
+            if mode == "template" and (any(p["sourceId"].startswith("src_private_") for p in store.list_plugins())
+                    or any(str((b.get("config") or {}).get("folderId", "")).startswith("src_private_")
+                           for page in pages.values() for b in page.get("blocks", []))):
+                blockers.append("纯净模板不能包含本机附属积木，请先移除依赖。")
+            gallery=media.references(pages)
+            inline=sum(bool(p.get("src")) for _,p in media.layers(pages))
+            if gallery or inline:
+                if mode=="template":
+                    warnings.append("纯净模板保留图片位置，清空图库、内嵌图片和图片说明。")
+                elif media.missing(store,conn,gallery):
+                    blockers.append("请在项目图库中恢复或替换缺失图片。")
+                else:
+                    warnings.append(f"页面带有 {len(gallery)} 张图库图片和 {inline} 张内嵌图片。请核对使用范围。")
             meta=version_notes.metadata(conn,pages)
         for item in refs["items"]:
             if item["problem"]:
@@ -637,8 +712,10 @@ class ProjectCenter(Host):
             pages = source.list_pages(snapshots=False)["pages"]
             check_server_blocks(pages)
             library = publication_library(row, pages, mode == "template", self.local_files)
+            media.hide_unused_sources(pages, mode == "template")
             app = row["application"]
             if mode == "template":
+                media.strip_for_template(pages)
                 definitions = connectors.template_snapshot(source, pages)
                 settings = json.loads(app)
                 for field in settings.get("fields", []):
@@ -656,17 +733,19 @@ class ProjectCenter(Host):
                         source._execute(conn,"INSERT INTO cd_business_owner VALUES (?)",(pid,))
 
                     source._execute(conn,"INSERT INTO cd_clock_gate VALUES(1,'center',1,0) ON CONFLICT DO NOTHING")
-            transfer(source, self.store(row["engine"], key, True), mode == "copy", definitions)
+            transfer(source, self.store(row["engine"], key, True), mode == "copy", definitions, pages)
             version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM releases WHERE project=?", (pid,)).fetchone()[0]
             db.execute("INSERT INTO releases (project,version,mode,storage,pages,created,application,connectors,environment) VALUES (?,?,?,?,?,?,?,?,?)",
                        (pid, version, mode, key, json.dumps(pages, ensure_ascii=False), utc_now_iso(), app,
                         json.dumps(definitions, ensure_ascii=False), json.dumps(environment, ensure_ascii=False)))
             # Published versions never follow a change in the project's mounted library.
-            if library:
+            addons = json.loads(row["block_library"] or "{}").get("addons") if mode != "template" else None
+            if library or addons:
                 with ledger.transaction(source) as conn:
                     plugins = source._fetchall(conn, "SELECT * FROM cd_plugins ORDER BY updated_at DESC")
                 db.execute("UPDATE releases SET block_library=? WHERE project=? AND version=?",
-                           (json.dumps({"current": library, "plugins":plugins}, ensure_ascii=False), pid, version))
+                           (json.dumps({"current": library, "plugins":plugins, **({"addons":addons} if addons else {})},
+                                       ensure_ascii=False), pid, version))
             if mode != "template":
                 source_docs.snapshot(db, pid, version, definitions)
             db.commit()
@@ -809,6 +888,88 @@ class ProjectCenter(Host):
             page["home"] = page["id"] == home
         return dict(pages=pages, models=models, flows=flows_count)
 
+    def update_plan(self, db):
+        """Only the shared desktop center can compare project locks. Do not open any project DB."""
+        files, via, skipped = self.shelf.latest(public_resources.cached_library(self))
+        offer = json.loads(files["registry.json"]) if files else {}
+        target = offer.get("registryVersion", "")
+        rows, changes, locks = [], {}, []
+        protected = {r[0] for r in db.execute("SELECT DISTINCT project FROM accounts.members")}
+        for row in db.execute("SELECT id, name, application, block_library FROM projects ORDER BY rowid DESC"):
+            pid = row["id"]
+            entry = dict(id=pid, name=row["name"], code="detached", version="")
+            rows.append(entry)
+            if pid in protected:
+                entry["code"] = "team"
+                continue
+            try:
+                state = json.loads(row["block_library"] or "{}")
+                current = project_library(row, self.local_files)
+                if not current or state.get("disabled"):
+                    continue
+                if current["repo"] not in ("local/desktop", "local/profile", "github/1502731292"):
+                    entry["code"] = "custom"
+                    continue
+                original = current["files"]
+                if original is not self.local_files:  # Legacy fallback was verified at startup.
+                    verify_library(original)
+                version = entry["version"] = json.loads(original["registry.json"])["registryVersion"]
+                entry["code"] = self.shelf.compare(original, files)
+                if entry["code"] != "update":
+                    continue
+                # A migrated local library remains private on export. Never change add-on grants.
+                repo = "local/profile" if current["repo"] == "local/desktop" else current["repo"]
+                new = dict(repo=repo, files=files)
+                if state.get("addons"):
+                    if not all(self.shelf.addons.selected(state).values()):
+                        raise ValueError("附属包缺失")
+                    if "core-registry.json" in files:
+                        self.shelf.addons.change(state, {}, new)
+                changes[pid] = dict(state, current=new, previous=current)
+                locks.append((pid, sha256_bytes((row["block_library"] or "").encode()), digest(original)))
+            except (ValueError, TypeError, KeyError, AttributeError, OSError):
+                entry["code"] = "review"
+        # Include every observed source, name and lock. A fresh selection always requires fresh consent.
+        revision = sha256_bytes(json.dumps([digest(files) if files else "", locks, rows], ensure_ascii=False).encode())
+        return dict(version=target, via=via, skipped=skipped, download=bool(files and "core-registry.json" not in files),
+                    count=len(changes), rows=rows, revision=revision), changes, files
+
+    def update_libraries(self, method, body):
+        data = json.loads(body or b"{}")
+        conflict = _json_response(409, {"error":"项目或通用库已变化，请重新核对后确认。"})
+        if method == "POST" and (not isinstance(data, dict) or set(data) != {"revision", "confirm"}
+                                 or data["confirm"] is not True):
+            return conflict
+        # A network fetch must not hold the project lock. Rebuild the plan under a write transaction.
+        for attempt in range(2):
+            with self.lock, closing(self.connect()) as db, db:
+                if not self.directory.path.is_file():
+                    raise ProjectError("无法核对团队权限，请检查项目数据目录。")
+                db.execute("ATTACH DATABASE ? AS accounts", (str(self.directory.path),))
+                db.execute("BEGIN IMMEDIATE" if method == "POST" else "BEGIN")
+                plan, changes, files = self.update_plan(db)
+                if method == "GET":
+                    return _json_response(200, plan)
+                if not changes or data["revision"] != plan["revision"]:
+                    return conflict
+                if not plan["download"]:
+                    if plan["via"] == "cache":
+                        self.shelf.install(files)
+                    for pid, state in changes.items():
+                        state["revision"] = secrets.token_hex(12)
+                        db.execute("UPDATE projects SET block_library=? WHERE id=?",
+                                   (json.dumps(state, ensure_ascii=False), pid))
+                        db.execute("INSERT INTO accounts.events(project,at,actor,action,target,status) VALUES(?,?,?,?,?,?)",
+                                   (pid, utc_now_iso(), access.LOCAL["login"], "library.update", plan["version"], 200))
+                    db.commit()
+                    for pid in changes:
+                        if pid in self.stores:
+                            self.stores[pid].library_files = files
+                    return _json_response(200, dict(updated=list(changes), version=plan["version"]))
+            if not attempt:
+                public_resources.library(self, json.dumps(dict(op="download", digest=digest(files), confirm=True)))
+        return conflict
+
     def shelf_response(self, method, body):
         try:
             return _json_response(200, self.shelf.handle(method,body))
@@ -819,6 +980,10 @@ class ProjectCenter(Host):
         path = urlsplit(url).path
         # Both loopback editor ports use the same directory. Standalone releases have no ProjectCenter.
         if self.bind == HOST and method in ("GET", "POST"):
+            if path == "/library-visibility" and self.local_files is not None:
+                return _json_response(*curation.handle(self, method, body, urlsplit(url).query=="items"))
+            if not dedicated and path == "/library-updates" and self.local_files is not None:
+                return self.update_libraries(method, body)
             if not dedicated and path == "/local-libraries" and self.local_files is not None:
                 with self.lock:
                     return self.shelf_response(method,body)
@@ -840,9 +1005,23 @@ class ProjectCenter(Host):
                     if method != "POST":
                         return _json_response(405, {"error": "请从组件管理检查更新。"})
                     return _json_response(200, public_resources.library(self, body))
-                return _json_response(200, design_hub.handle(self, method, body, store))
+                return _json_response(200, design_hub.handle(self, method, body, store, editor[1]))
         if self.bind==HOST and not dedicated and path=="/ai-edit-rules" and method in ("GET","POST"):
             return self.edit_rules(method,body)
+        if self.bind == HOST and path == "/icon-library" and method in ("GET", "POST"):
+            with self.lock:
+                current = self.read_personal("icon-library.json", "collection", icons.valid_collection, "个人图标库")
+                if method == "GET":
+                    return _json_response(200, current)
+                if "error" in current:
+                    raise ProjectError(current["error"])
+                data = json.loads(body)
+                if (not isinstance(data, dict) or set(data) != {"revision", "collection"}
+                        or not icons.valid_collection(data["collection"])):
+                    raise ProjectError("图标库格式不正确或超过容量。请检查名称、路径及文件大小。")
+                if current["revision"] != data["revision"]:
+                    return _json_response(409, {"error": "图标库已在其他窗口修改。请重新打开图标库。"})
+                return _json_response(200, self.write_personal("icon-library.json", collection=data["collection"]))
         if self.bind==HOST and path=="/part-presets" and method in ("GET","POST"):
             with self.lock:
                 current=self.read_personal("part-presets.json","presets",self.valid_part_presets,"精修预设")
@@ -899,6 +1078,7 @@ class ProjectCenter(Host):
             return 200, "text/html; charset=utf-8", (ROOT_DIR / "docs/block-capabilities.html").read_bytes()
         if method == "GET" and path == "/" and not dedicated:
             return workspace(dict(view="trial", designHub=self.bind==HOST, draftStore=self.read_drafts(),
+                                  visibility=curation.state(self) if self.bind==HOST and self.local_files is not None else None,
                                   profileLibrary=self.local_files is not None,
                                   toolbarStore=self.read_toolbar() if self.bind == HOST else None, home=self.home, port=self.main.server_port,
                                   guide=(ROOT_DIR / "docs/learn.html").is_file(),
@@ -940,7 +1120,8 @@ class ProjectCenter(Host):
                         with self.project_reader(pid) as (conn,_):
                             pages={key:json.loads(raw) for key,raw in conn.execute("SELECT id,schema_json FROM cd_pages")}
                             library=project_library(row, self.local_files)
-                            return _json_response(200,version_notes.dependencies(conn,pages,library))
+                            return _json_response(200,version_notes.dependencies(conn,pages,library,
+                                self.shelf.addons.selected(json.loads(row["block_library"] or "{}"))))
                     if suffix=="/version-diff" and method=="POST":
                         req=json.loads(body)
                         if isinstance(req,dict):
@@ -980,15 +1161,23 @@ class ProjectCenter(Host):
             if suffix == "/library":
                 state = json.loads(library or "{}")
                 if method == "GET":
-                    if view != "edit":
-                        return _json_response(200, {"current": state.get("current")})
-                    return _json_response(200, state)
+                    if view == "edit" and urlsplit(url).query == "revision":
+                        return _json_response(200, {"revision":state.get("revision", "")})
+                    output = state if view == "edit" else {"current": state.get("current")}
+                    if state.get("addons") and self.bind == HOST:
+                        output["addonFiles"] = {src: lib.files if lib else None
+                                                for src, lib in self.shelf.addons.selected(state).items()}
+                    return _json_response(200, output)
                 if method != "POST" or view != "edit" or "admin" not in who["permissions"]:
                     return _json_response(403, {"error":"仅搭建页管理员可更改进阶库。"})
                 data = json.loads(body)
                 if data.get("confirm") is not True or data.get("revision") != state.get("revision"):
                     return _json_response(409, {"error":"挂载状态已变更，请刷新后重新确认。"})
-                current = data.get("current")
+                if not ("current" in data or "addons" in data):
+                    raise ProjectError("请指定要更改的来源。")
+                if "addons" in data and self.bind != HOST:
+                    return _json_response(403, {"error":"仅本机可管理附属包。"})
+                current = data.get("current", state.get("current"))
                 if current is not None:
                     if (not isinstance(current, dict) or set(current) != {"repo","files"}
                             or not isinstance(current["repo"], str)
@@ -997,16 +1186,27 @@ class ProjectCenter(Host):
                     verify_library(current["files"])
                     if current["repo"] == "local/profile" and self.bind != HOST:
                         raise ProjectError("请从本机搭建器选择本机版本。")
-                state = dict(current=current, previous=project_library(row,self.local_files) if current else None,
-                             revision=secrets.token_hex(12))
-                if not current and self.local_files is not None:
-                    state["disabled"] = True
+                active = current if "current" in data else project_library(row, self.local_files)
+                addons = self.shelf.addons.change(state, data.get("addons", {}), active)
+                if "current" in data:
+                    state = dict(current=current, previous=project_library(row,self.local_files) if current else None)
+                    if not current and self.local_files is not None:
+                        state["disabled"] = True
+                state["revision"] = secrets.token_hex(12)
+                if addons:
+                    state["addons"] = addons
+                else:
+                    state.pop("addons", None)
                 db.execute("UPDATE projects SET block_library=? WHERE id=?", (json.dumps(state,ensure_ascii=False),pid))
                 db.commit()
                 if pid in self.stores:
-                    self.stores[pid].library_files = current["files"] if current else None
+                    self.stores[pid].library_files = active["files"] if active else None
+                    if "addons" in data:
+                        self.stores[pid].side_libraries = self.shelf.addons.selected(state)
                 result = {"revision": state["revision"]}
-                if state["previous"] and not json.loads(library or "{}").get("current"):
+                if "addons" in data:
+                    result["addons"] = addons
+                if "current" in data and state["previous"] and not json.loads(library or "{}").get("current"):
                     result["migrated"] = state["previous"]
                 return _json_response(200, result)
             if suffix == "/application":
@@ -1035,11 +1235,28 @@ class ProjectCenter(Host):
                 store = store.with_business(self.store(row["engine"],pid).database_url, pid)
             if view == "edit" and method == "POST" and suffix == "/api/v1/library/enable":
                 current = project_library(row,self.local_files)
-                if current:
-                    if "admin" not in who["permissions"]:
-                        return _json_response(403, {"error":"仅管理员可启用后端。"})
-                    cfg = json.loads(body)
-                    result = enable_pinned_pack(store,current["files"],cfg.get("id"),cfg.get("sha256"),who["login"])
+                if "admin" not in who["permissions"]:
+                    return _json_response(403, {"error":"仅管理员可启用后端。"})
+                cfg = json.loads(body)
+                ident, digest, source_id = cfg.get("id"), cfg.get("sha256"), cfg.get("sourceId")
+                selected = json.loads(library or "{}").get("addons", {})
+                matches = [src for src, pin in selected.items() if ident in pin["items"]]
+                if matches or source_id in selected or str(source_id).startswith("src_private_"):
+                    if self.bind != HOST or len(matches) != 1 or source_id not in (None, matches[0]):
+                        raise ProjectError("请核对本项目中独立挂载的附属包。")
+                    side = self.shelf.addons.load(selected[matches[0]]["id"])
+                    if side.source != matches[0]:
+                        raise ProjectError("附属包来源不匹配。")
+                    result = side.enable(store, ident, digest, who["login"])
+                elif current:
+                    if source_id not in (None, "canvasdesk_advanced", "src_core_official"):
+                        raise ProjectError("选中的积木来源与锁定版本不符。")
+                    result = enable_pinned_pack(store,current["files"],ident,digest,who["login"])
+                elif self.local_files is not None:
+                    raise ProjectError("请先为当前项目挂载签名库。")
+                else:
+                    result = None  # development checkout with the legacy on-disk registry
+                if result is not None:
                     return _json_response(200 if result.get("ok") else 400,result)
         location = (self.catalog, pid+"/"+view if release else pid)
         if release and release["connectors"] is not None:
@@ -1047,13 +1264,16 @@ class ProjectCenter(Host):
         if release and (library or store.library_files):
             # A linked release shares data, but never the editor's newer action catalog.
             frozen = json.loads(library or "{}")
-            store = store.with_frozen_plugins(frozen.get("plugins"), frozen.get("current", {}).get("files"))
+            store = store.with_frozen_plugins(frozen.get("plugins"), (frozen.get("current") or {}).get("files"))
+            store.side_libraries = self.shelf.addons.selected(frozen)
         if not suffix and method == "GET":
             return workspace(dict(viewer=who["login"],permissions=who["permissions"],team=who["team"],id=pid, name=app.get("name", row["name"]), view=view,
                                   designHub=view=="edit" and self.bind==HOST and "admin" in who["permissions"],
+                                  visibility=curation.state(self) if view=="edit" and self.bind==HOST and not who["team"]
+                                  and self.local_files is not None and "admin" in who["permissions"] else None,
                                   toolbarStore=self.read_toolbar() if view=="edit" and self.bind == HOST else None,
                                   guide=view=="edit" and (ROOT_DIR / "docs/learn.html").is_file(),
-                                  blockLibrary=bool(library and json.loads(library).get("current")),
+                                  blockLibrary=bool(library and (json.loads(library).get("current") or json.loads(library).get("addons"))),
                                   localDisabled=bool(release or (library and json.loads(library).get("disabled"))),
                                   profileLibrary=self.local_files is not None,
                                   application=app, home=self.home, dedicated=bool(dedicated),

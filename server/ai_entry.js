@@ -336,6 +336,19 @@
         const mark=act(count?'批注 '+count+' 处':'圈选批注',open,'btn small');
         mark.id='aiMarkImage';mark.disabled=preparing;
         refs.append(mode,mark);
+        if(range.sample&&!reference.marks.length){
+          const sample=act('本机取样',()=>{
+            if(!live()||preparing||images[0]!==url)return;
+            const done=()=>{images.length=0;reference=null;draw();};
+            openDesignPanel('image',url,{ids:reference.target?[reference.target]:range.ids,done,
+              suggest:changes=>{
+                const text='仅参考这些本机取样参数，生成原生调整提案：'+JSON.stringify(changes);
+                if(!live()||q.value.length+text.length+1>q.maxLength)throw Error('输入内容过长，请精简后再试。');
+                done();q.value+=(q.value?'\n':'')+text;q.dispatchEvent(new Event('input',{bubbles:true}));
+              }});
+          },'btn small');
+          sample.id='aiLocalSample';refs.append(sample);
+        }
         if(reference.target){
           const b=range.targets.find(b=>b.id===reference.target),label=document.createElement('small');
           label.textContent=b?'仅改「'+(b.title||b.type)+'」':'请重新选择目标';refs.append(label);
@@ -430,7 +443,7 @@
     desk.addEventListener('close',dispose);window.addEventListener('pagehide',dispose);
     update();draw();
     return {
-      draw,prompt,
+      draw,prompt,add,
       restore(inputs){
         if(!inputs?.images||!q.isConnected)return;
         images.splice(0,images.length,...inputs.images);reference=inputs.imageReference;draw();
@@ -648,6 +661,8 @@
     function proposal(plan,action){
       $('#aiReview')?.remove();
       const node=message('assistant',plan.answer||'已准备好修改方案。');
+      studioKit?.proposal?.(node,plan.changes);
+      if(plan.dev?.timeline?.length)taskTimeline(node,plan.dev.timeline,{title:'AI 耗时',reason:s=>s.note});
       const see=act('查看预演与审核 · '+plan.changes.length+' 项',action,'btn primary');
       see.id='aiReview';node.append(see);scroll();review=action;settings.disabled=true;
       q.placeholder='也可以继续补充要求…';

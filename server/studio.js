@@ -12,7 +12,16 @@
     get canStart(){return canDo('flow');},
     get tasks(){
       if(typeof taskBoard!=='function'||!['flow','approve','audit'].some(canDo))return null;
-      return (menu,box,opt,view)=>taskBoard(menu,box,view,opt);
+      return (menu,box,opt,view)=>{
+        if(studioKit?.taskList&&['track','inbox'].includes(opt.presentation)){
+          return studioKit.taskList(menu,box,opt,{
+            read:id=>projectRequest('flows/cards'+(id?'/'+encodeURIComponent(id):'')),
+            open:!editMode&&canDo('approve')?()=>flowPanel():null,
+            steps:{...nodeLabels,fetch:'读取来源',inspect:'数据校验',snapshot:'生效快照'}
+          });
+        }
+        return taskBoard(menu,box,view,opt);
+      };
     },
     writable(tb,col){
       const ds=DATA_SOURCES[tb?.config.dataSourceId];
@@ -103,7 +112,7 @@
       const ds=await loadProjectSource(id);
       for(const t of forSource(id)){
         const st=getTableState(t.id);
-        st.selected.clear();st.activeRowId=null;st.batch=null;st.queryKey=null;
+        st.selected.clear();delete st.exportAll;st.activeRowId=null;st.batch=null;st.queryKey=null;
       }
       renderCanvas();
       return ds;
@@ -146,10 +155,15 @@
   }
   function ledgerFilter(tb,st){
     const facets=activeSchema().blocks.flatMap(b=>b.config?.controls||[]).filter(c=>c.kind==='select'&&c.switchMode!=='year'&&c.fieldKey).map(c=>c.fieldKey);
+    if(patternKit)for(const b of activeSchema().blocks){
+      if(b.visible===false||!patternKit.filters.includes(b.config?.patternView)||patternTable(activeSchema(),b)!==tb)continue;
+      const key=patternKit.facet(b,presetFields(tb));
+      if(key&&!facets.includes(key))facets.push(key);
+    }
     const rankings=new Map(),ds=DATA_SOURCES[tb.config.dataSourceId],choices=new Map();
     for(const b of activeSchema().blocks){
       if(b.visible===false||b.config?.unbound||b.config?.targetTableId!==tb.id)continue;
-      const spec=extensionBlocks.get(b.type)?.choiceSet?.(b.config.direction,presetFields(tb));
+      const spec=extensionBlocks.get(b.type)?.choiceSet?.(b.config.direction,presetFields(tb),b.id);
       if(spec&&choices.size<16)choices.set(JSON.stringify(spec),spec);
     }
     for(const b of activeSchema().blocks){
@@ -169,6 +183,7 @@
     const req=ledgerFilter(tb,st);
     const signature=JSON.stringify([ds.id,ds.dataset?.batch,req]);
     if(st.criteria!==signature) {
+      st.selected.clear();delete st.exportAll;
       st.page=1; st.criteria=signature; st.folded=new Set();
     }
     const key=signature+':'+st.page;
@@ -463,22 +478,40 @@
       });
     recordFields($('#wsBody .ws-form-grid'));
   }
-  async function exportLedger(tb,fmt){
+  function batchText(ds,fields,records){
+    const pairs=fields.map(c=>[c.key,c.label]);
+    panel('批量修改','本页已选 '+records.length+' 条，仅修改所选文字列。未选行保持原样。',
+      '<div class="ws-form-grid"><label>修改字段<select name="field">'+options(pairs,pairs[0][0])+
+      '</select></label><label>新内容<input name="value" required maxlength="1000"></label></div>','核对修改',async fd=>{
+        const field=fields.find(c=>c.key===fd.get('field')),value=String(fd.get('value')||'').trim();
+        if(!field||!value)throw Error('请指定字段和新内容。');
+        if(!confirm('将本页 '+records.length+' 条的「'+field.label+'」统一改为「'+value+'」？'))return;
+        await writeModel(ds,{op:'update',records:records.map(r=>({...r,data:{[field.key]:value}}))});
+      });
+  }
+  async function exportLedger(tb,fmt,selection){
     const st=getTableState(tb.id),ds=DATA_SOURCES[tb.config.dataSourceId];
-    const keys=tb.config.order.filter(k=>ds.columns.some(c=>c.key===k) && !tb.config.hidden.includes(k));
+    const keys=visibleTableColumns(tb,ds,st).map(c=>c.key).filter(k=>ds.columns.some(c=>c.key===k));
+    // A small snapshot is filtered locally. Resolve its IDs on the complete original page.
+    const source=ds.remote?st.batch:ds;
+    const query=selection&&!ds.remote?{size:ds.size,page:1}:{...ledgerFilter(tb,st),page:st.page};
+    if(selection&&source?.kind==='connector'){
+      const stamp=source.dataset;
+      query.snapshot=[stamp.batch||'',stamp.updatedAt||'',stamp.revision??null];
+    }
     const res=await fetch(apiUrl('/api/v1/ledger/'+ds.id+'/'+fmt),{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({...ledgerFilter(tb,st),keys})});
+      body:JSON.stringify({...query,keys,selection})});
     if(!res.ok)throw Error((await res.json()).error);
     const url=URL.createObjectURL(await res.blob()),a=document.createElement('a');
     a.href=url;a.download=tb.title+'.'+fmt;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
-    toast('已导出全部命中记录的可见数据列');
+    toast(selection?'已导出所选 '+(selection.total||selection.records.length)+' 条的可见数据列':'已导出全部命中记录的可见数据列');
   }
   function ledgerTools(body,tb,ds,st){
     const state=()=>({kw:st.kw,searches:st.searches||{},filters:st.filters,sort:st.sort,group:st.group||'',size:st.size||50});
     const cache='cd.views.'+project.id+'.'+(project.viewer||'local')+'.'+tb.id+'.'+ds.id;
     const views=stored(cache,[]);
     const bar=document.createElement('div');bar.className='cd-ledger';
-    const redraw=()=>{st.selected.clear();renderCanvas();};
+    const redraw=()=>{st.selected.clear();delete st.exportAll;renderCanvas();};
     const choose=(name,pairs,val,change)=>{
       const sel=document.createElement('select');sel.className='sel-in';sel.title=name;sel.setAttribute('aria-label',name);
       sel.innerHTML=options(pairs,val);sel.onchange=()=>change(sel.value);bar.append(sel);
@@ -487,21 +520,28 @@
     input.oninput=()=>{st.kw=input.value;const pos=input.selectionStart;redraw();const next=$$('input[data-search-id]').find(i=>i.dataset.searchId===tb.id);next?.focus();next?.setSelectionRange(pos,pos);};
     if(!activeSchema().blocks.some(b=>b.config?.controls?.some(c=>c.kind==='search' && controlsTable(c,tb.id))))bar.append(input);
     choose('按字段分组',[['','不分组'],...ds.columns.map(c=>[c.key,'按'+c.label])],st.group,v=>{st.group=v;redraw();});
-    choose('个人视图',[['','切换视图'],['reset','清空筛选'],...views.map((v,i)=>[String(i),v.name])],'',v=>{
-      if(!v)return;
-      const view=views[Number(v)];
-      if(view) {Object.assign(st,{searches:{}},view.query);Object.assign(tb.config,view.layout);}
-      else Object.assign(st,{kw:'',filters:{},searches:{},sort:null,group:''});
-      redraw();
-    });
-    bar.append(act('保存视图',()=>{
-      const name=prompt('保存当前筛选、分组、排序和字段排版，输入视图名称')?.trim();
-      if(!name)return;
-      if(views.some(v=>v.name===name) && !confirm('覆盖同名个人视图？'))return;
+    if(!editMode&&studioKit?.tables.some(p=>p.id===tb.config.tablePreset)){
       const {hidden,order,widths,pinned,density,aggs}=tb.config;
-      remember(cache,[{name,query:state(),layout:{hidden,order,widths,pinned,density,aggs}},...views.filter(v=>v.name!==name)]);
-      renderCanvas();
-    }));
+      bar.append(act('视图',()=>studioKit.viewMenu(tb,st,st.batch?.rows||[],canDo('export'),{
+        cache,layout:{hidden,order,widths,pinned,density,aggs}
+      })));
+    }else{
+      choose('个人视图',[['','切换视图'],['reset','清空筛选'],...views.map((v,i)=>[String(i),v.name])],'',v=>{
+        if(!v)return;
+        const view=views[Number(v)];
+        if(view) {Object.assign(st,{searches:{}},view.query);Object.assign(tb.config,view.layout);}
+        else Object.assign(st,{kw:'',filters:{},searches:{},sort:null,group:''});
+        redraw();
+      });
+      bar.append(act('保存视图',()=>{
+        const name=prompt('保存当前筛选、分组、排序和字段排版，输入视图名称')?.trim();
+        if(!name)return;
+        if(views.some(v=>v.name===name) && !confirm('覆盖同名个人视图？'))return;
+        const {hidden,order,widths,pinned,density,aggs}=tb.config;
+        remember(cache,[{name,query:state(),layout:{hidden,order,widths,pinned,density,aggs}},...views.filter(v=>v.name!==name)]);
+        renderCanvas();
+      }));
+    }
     bar.append(act('筛选',()=>{
       panel('全表筛选','多个条件同时生效，按字段精确匹配。留空即不限。','<div class="ws-form-grid">'+ds.columns.map(c=>`<label>${esc(c.label)}<input name="${esc(c.key)}" value="${esc(st.filters[c.key]||'')}"></label>`).join('')+'</div>','应用筛选',fd=>{
         st.filters=Object.fromEntries([...fd].filter(([,v])=>v!==''));desk.close();redraw();
@@ -509,10 +549,10 @@
       recordFields($('#wsBody .ws-form-grid'));
     }));
     for(const [k,v] of Object.entries(st.filters))if(v)bar.append(act(v+' ×',()=>{delete st.filters[k];redraw();}));
-    if(ds.model && canDo('write')){
+    if(ds.model && ds.writable!==false && canDo('write')){
       const upload=act('导入',()=>importPanel(ds));
       upload.disabled=editMode;bar.append(upload);
-      if(st.selected.size){
+      if(st.selected.size&&tb.config.selectionTools==='off'&&st.batch?.canDelete===true){
         const remove=act('删除选中',async()=>{
           const records=st.batch.rows.filter(r=>st.selected.has(r.id)).map(r=>({id:r.id,version:r._version}));
           if(confirm('确认删除本页选中的 '+records.length+' 条记录？'))await writeModel(ds,{op:'delete',records});
@@ -531,9 +571,9 @@
     pager.append(info);
     const jump=(label,page)=>{
       const btn=act(label,()=>{st.page=page;redraw();});
-      btn.disabled=!!st.busy||page<1||page>last;pager.append(btn);
+      btn.disabled=!!st.busy||page<1||page>last;pager.append(reviewControl(btn));
     };
-    choose('每页行数',[20,50,100,200,500].map(n=>[String(n),n+(joined?' 条':' 条/页')]),String(pageSize),n=>{st.size=Number(n);redraw();});
+    choose('每页行数',[...new Set([20,50,100,200,500,pageSize])].sort((a,b)=>a-b).map(n=>[String(n),n+(joined?' 条':' 条/页')]),String(pageSize),n=>{st.size=Number(n);redraw();});
     if(joined)pager.append('每页',bar.lastElementChild);
     jump('上一页',st.page-1);
     if(joined)pager.append((st.page||1)+' / '+last);
@@ -952,7 +992,7 @@
     return ()=>Object.fromEntries(grid.validate().map(r=>[r.key,r.value.trim()||null]));
   }
 
-  async function flowPanel(focusId,back){
+  async function flowPanel(focusId,back,timing){
     if(trial){
       const data={flows:[]};
       panel('流程编排','可新建多份流程，自动保存到项目数据目录。建项时一并带入，定时计划默认暂停。',
@@ -975,6 +1015,30 @@
           <details class="cd-history" ${['failed','interrupted'].includes(run.state)?'open':''}>
             <summary>执行过程 · ${run.steps.length} 条记录</summary><p>${esc(meta)}</p><div id="docLog"></div>
           </details>`:`<div class="ws-line" id="runBar"></div><b>当前字段</b><pre class="cd-code">${pretty(run.fields)}</pre><b>执行过程</b>`);
+      const span=taskTimeline(panelBody,run.timeline,{open:true,focus:timing,reason:s=>{
+        if(s.state!=='failed')return '';
+        const step=run.steps.filter(x=>x.index===s.index)[(s.attempt||1)-1];
+        return step?.error||run.steps.find(x=>x.index===s.index&&x.error)?.error||'请核对执行过程。';
+      }});
+      panelBody.prepend(span);
+      if(run.state==='running'){
+        const live=()=>desk.open&&span.isConnected;
+        let stamp=JSON.stringify(run.timeline);
+        const refresh=async()=>{
+          if(!live())return;
+          try{
+            const next=await projectRequest('flows/'+run.id);
+            if(!live())return;
+            const latest=next.runs.find(r=>r.id===run.id);
+            if(!latest)throw Error();
+            if(latest.state!==run.state||stamp!==JSON.stringify(latest.timeline))return detail(latest);
+            setTimeout(refresh,1500);
+          }catch{
+            if(live())span.replaceWith(act('执行记录已离线，点击刷新',()=>flowPanel(run.id,back,timing)));
+          }
+        };
+        setTimeout(refresh,1500);
+      }
       if(run.boardMove)infoRow(panelBody,'本次状态调整',run.boardMove);
       const allowed=!readOnly&&canDo('approve')&&(!project.team||run.actor!==project.viewer);
       const read=doc?reviewDocument(run,run.state==='waiting'&&allowed):null;

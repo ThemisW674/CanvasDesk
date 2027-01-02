@@ -109,7 +109,8 @@ def task_board(store, who, owner, version, *, cards_only=False, flow_id=None):
             continue
         item=dict(key=e["id"],flowId=fid,name=specs[fid],state=e["state"],trigger="event",
                   batch=e["batch"],created=tasks.timestamp(e["created"]),upstream=specs[e["parent"]],
-                  attempt=e["attempt"],run=e["run_id"],head=fid not in first)
+                  attempt=e["attempt"],run=e["run_id"],head=fid not in first,
+                  timeline=[dict(phase="queue",state="waiting",begin=e["created"],attempt=1)] if not e["attempt"] else [])
         cards[e["id"]]=item
         first.add(fid)
     # Runs from different attempts may have the same second-resolution created time.
@@ -138,6 +139,8 @@ def task_board(store, who, owner, version, *, cards_only=False, flow_id=None):
                       node=nodes[index]["type"] if index<len(nodes) else "",duration=ctx.get("duration"),
                       review=owner!="preview" and state=="waiting" and "approve" in who["permissions"] and
                              (not who["team"] or row["actor"]!=who["login"]))
+        if not cards_only:
+            queued["timeline"]=flows.run_timeline(ctx,state,rid)
         if checking:
             queued["state"]="validating"
         report=last.get("report")

@@ -3,7 +3,7 @@ import io
 import json
 import zipfile
 
-from . import datasets, ledger
+from . import datasets, ledger, media
 from .db import ROOT_DIR, EDITOR_ASSETS
 from .host import ProjectError, check_server_blocks
 from .runtime import CONFIG_TABLES, DATA_TABLES
@@ -28,14 +28,17 @@ def package(project, release, store, options, documents=None):
         if options.get("notes"):
             z.writestr("VERSION.txt",options["notes"]+"\n")
         for filename in ("__init__.py", "policy.py", "access.py", "flows.py", "datasets.py", "tasks.py", "login.html", "host.py", "runtime.py","migrations.py","contracts.py","operations.py","launch.py", "app.py", "plugins.py", "registry.py",
-                         "pack_services.py", "action_contracts.py", "document_flow.py", "capabilities.py", "ai_gateway.py", "ledger.py", "connectors.py", "model_client.py", "source_docs.py", "source_designer.js", "datasets.js", "task_board.js", "db.py", "studio.js","system.js"):
+                         "pack_services.py", "media.py", "action_contracts.py", "document_flow.py", "capabilities.py", "ai_gateway.py", "ledger.py", "connectors.py", "model_client.py", "source_docs.py", "source_designer.js", "datasets.js", "task_board.js", "db.py", "studio.js","system.js"):
             z.write(ROOT_DIR / "server" / filename, "server/" + filename)
         for name in ("prototypes/canvasdesk-builder-v1.html", "docs/block-capabilities.json", "docs/block-capabilities.html"):
             z.write(ROOT_DIR / name, name)
         for name in ("Dockerfile", ".dockerignore", "build.sh", "README.md", "build-desktop.py", "desktop_entry.py", "viewer.swift"):
             z.write(ROOT_DIR / "scripts/runtime" / name, name)
         ext = ROOT_DIR / "extensions"
-        pinned = json.loads(release.get("block_library") or "{}").get("current")
+        locks = json.loads(release.get("block_library") or "{}")
+        if locks.get("addons"):
+            raise ProjectError("此版本仅在本机运行。独立包不会导出本机附属库，请先移除依赖和挂载。")
+        pinned = locks.get("current")
         if pinned:
             from .registry import verify_library
             if pinned.get("repo") == "local/profile":
@@ -85,6 +88,7 @@ def package(project, release, store, options, documents=None):
                     if not internal and any(r.get("source_id") not in ("src_core_official",) for r in rows):
                         raise ProjectError("版本中包含内部或自定义组件，请勾选内部组件或先清理后再发布。")
                 config[table] = rows
+            media.packaged(store,db,json.loads(manifest["pages"]),z)
             manifest["config"] = config
             if options.get("data") is True:
                 for table in DATA_TABLES:
@@ -106,7 +110,7 @@ def package(project, release, store, options, documents=None):
             z.writestr("connector-documents.json", json.dumps(documents,ensure_ascii=False))
         # Only files selected by this export are eligible for desktop packaging.
         manifest["resources"] = {i.filename:[i.file_size,i.CRC] for i in z.infolist()
-            if i.filename.startswith(("prototypes/","docs/","data/","extensions/","server/")) and
+            if i.filename.startswith(("prototypes/","docs/","data/","extensions/","server/","media/")) and
                not (i.filename.startswith("server/") and i.filename.endswith(".py")) or i.filename=="connector-documents.json"}
         z.writestr("release.json", json.dumps(manifest, ensure_ascii=False, default=str))
     return output.getvalue()

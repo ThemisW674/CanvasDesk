@@ -1,3 +1,67 @@
+  // Epoch seconds shared by local analysis, proposal checks and workflow receipts.
+  function taskTimeline(host,stages,{open=false,focus,select,reason,title='执行耗时',follow=true}={}){
+    const trace=document.createElement('details'),head=document.createElement('summary');
+    trace.className='cd-timeline';trace.open=open;
+    const plot=document.createElement('div'),detail=document.createElement('div');
+    plot.className='cd-times';detail.className='cd-time-readout';detail.setAttribute('aria-live','polite');
+    trace.append(head,plot,detail);host.append(trace);
+    const spans=(stages||[]).filter(s=>Number.isFinite(s.begin));
+    if(!spans.length){
+      head.textContent=title+' · 未知';detail.textContent='此记录没有分段时间。';return trace;
+    }
+    const labels={...nodeLabels,queue:'排队',retry:'等待重试',wait:'等待复核',fetch:'读取来源',inspect:'数据校验',snapshot:'保存快照',
+      prepare:'准备请求',generate:'生成方案',correct:'重新生成',check:'预演检查',repair:'工具纠偏',review:'等待确认',apply:'应用修改'};
+    const names={...runLabels,waiting:'等待中',failed:'未通过',stopped:'已停止',unknown:'未知',conflict:'已失效',rejected:'已驳回'};
+    const fmt=dt=>Number.isFinite(dt)&&dt>=0?(dt<.001?'<1 ms':dt<1?Math.round(dt*1000)+' ms':dt<60?dt.toFixed(1)+' 秒':
+      dt<3600?Math.floor(dt/60)+' 分 '+Math.floor(dt%60)+' 秒':(dt/3600).toFixed(1)+' 小时'):'未知';
+    const date=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false})+'.'+String(Math.floor(t*1000)%1000).padStart(3,'0');
+    const live=s=>!Number.isFinite(s.end)&&['running','waiting'].includes(s.state);
+    const time=(s,now)=>s.end??(follow&&live(s)?now:null);
+    let active=Number.isInteger(focus)&&spans[focus]?focus:spans.length-1;
+    const total=spans.length,start=Math.min(...spans.map(s=>s.begin));
+    const titles=spans.map(s=>(s.attempt>1?'重试 '+(s.attempt-1)+' · ':'')+(s.index?s.index+' ':'')+(labels[s.phase]||'步骤'));
+    const bars=spans.map((s,i)=>{
+      const row=document.createElement('button'),label=document.createElement('span'),rail=document.createElement('i'),
+        bar=document.createElement('i'),elapsed=document.createElement('span');
+      row.type='button';row.dataset.phase=s.phase;row.dataset.state=s.state;
+      label.textContent=titles[i];row.title=titles[i]+' · '+(names[s.state]||'未知');
+      rail.append(bar);row.append(label,rail,elapsed);plot.append(row);
+      row.onclick=()=>{active=i;select?.(i);draw();};
+      return {row,bar,elapsed};
+    });
+    function draw(){
+      const now=Date.now()/1000,last=spans.at(-1),end=time(last,now);
+      const duration=Math.max(.00001,(end??last.begin)-start);
+      head.textContent=title+' · '+total+' 段 · '+(end==null?'未知':fmt(end-start))+(live(last)?' · '+(labels[last.phase]||names[last.state]):'');
+      if(!trace.open)return;
+      spans.forEach((s,i)=>{
+        const {row,bar,elapsed}=bars[i],right=time(s,now),width=right==null?null:right-s.begin;
+        row.setAttribute('aria-pressed',String(i===active));
+        bar.style.left=Math.min(100,Math.max(0,100*(s.begin-start)/duration))+'%';
+        bar.style.width=(width==null?0:Math.min(100,100*Math.max(0,width)/duration))+'%';
+        elapsed.textContent=fmt(width);
+        row.setAttribute('aria-label',row.title+' · '+elapsed.textContent);
+      });
+      const s=spans[active],until=time(s,now);
+      const message=titles[active]+' · '+(names[s.state]||'未知')+'　'+date(s.begin)+' — '+
+        (live(s)?'现在':until==null?'未知':date(until))+(reason?.(s,active)?'　'+reason(s,active):'');
+      if(detail.textContent!==message)detail.textContent=message;
+    }
+    trace.addEventListener('toggle',()=>{
+      draw();
+      if(trace.open&&trace.closest('#aiLog'))trace.scrollIntoView({block:'nearest'});
+    });
+    draw();
+    if(follow&&spans.some(live)){
+      const tick=()=>{
+        if(!trace.isConnected||trace.closest('dialog:not([open])'))return;
+        draw();setTimeout(tick,1000);
+      };
+      setTimeout(tick,1000);
+    }
+    return trace;
+  }
+
   // Display only. Claims, approvals and retries remain with the workflow service.
   function taskBoard(menu,host,view={},embed=null){
     const lanes=[['pending','待安排','clock'],['running','执行中','run'],['validating','校验中','search'],
@@ -26,6 +90,10 @@
     if(!embed)for(const el of [filters,mode,grid,detail,limit,stamp])el.id=el.classList[0];
     const back=()=>dataCenter('board',view);
     function select(c){
+      const prev=detail.querySelector('.cd-timeline'),same=c&&c.key===view.key;
+      const expanded=!!(same&&prev?.open);
+      const focused=same?view.timing:null;
+      if(!same)delete view.timing;
       view.key=c?.key;
       grid.querySelectorAll('button[data-key]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.key===view.key)));
       detail.hidden=!c;
@@ -57,8 +125,12 @@
         <div class="ws-inline"></div></div>`;
       const current=detail.querySelector('.board-track :is([data-state=running],[data-state=waiting],[data-state=validating],[data-state=failed],[data-state=interrupted],[data-state=rejected])');
       if(current)current.parentNode.scrollLeft=Math.max(0,current.offsetLeft-current.parentNode.offsetLeft-80);
+      if(!embed){
+        taskTimeline(detail,c.timeline,{open:expanded,focus:focused,select:i=>{view.timing=i;},
+          reason:s=>s.state==='failed'?c.reason||'请打开执行详情核对错误。':''});
+      }
       const actions=detail.querySelector('.ws-inline');
-      if(!embed&&c.run)actions.append(act(c.review?'查看复核':'执行详情',()=>flowPanel(c.run,back),c.review?'btn primary xs':'btn xs'));
+      if(!embed&&c.run)actions.append(act(c.review?'查看复核':'执行详情',()=>flowPanel(c.run,back,view.timing),c.review?'btn primary xs':'btn xs'));
       if(!embed&&['pending','blocked'].includes(c.state)){
         actions.append(...queueControls({id:c.key,flow_id:c.flowId,state:c.state,run_id:c.run,attempt:c.attempt},snapshot.owner,c.head,load));
       }

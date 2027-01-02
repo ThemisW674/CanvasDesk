@@ -22,6 +22,7 @@ def assets(release):
         if (len(rel.parts)>2 or rel.as_posix()!=name or ".." in rel.parts or ":" in name or "\\" in name or
                 not (name=="connector-documents.json" and release.get("sourceDocuments") or
                      len(rel.parts)==2 and (rel.parts[0] in {"extensions","docs","prototypes","server"} or
+                     rel.parts[0]=="media" and re.fullmatch(r"im_[a-f0-9]{32}\.png",rel.name) or
                      rel.parts[0]=="data" and release.get("hasData") and rel.suffix==".jsonl"))):
             raise ValueError("运行资源路径无效")
         src=ROOT/rel

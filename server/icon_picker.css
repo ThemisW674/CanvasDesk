@@ -1,0 +1,30 @@
+#cdIcons{margin:auto;width:min(706px,94vw);padding:0;border:0;border-radius:21px;max-height:90dvh;background:var(--surface);color:var(--ink);box-shadow:var(--float-shadow);font:13px/1.45 var(--font);overflow:auto}
+#cdIcons::backdrop{background:rgba(21,30,47,.22);backdrop-filter:blur(3px)}
+#cdIcons[open]{display:flex;flex-direction:column}
+#cdIcons [hidden]{display:none!important}
+#cdIcons :is(header,footer,section){display:flex;align-items:center;gap:9px;margin:0;padding:12px 20px;min-width:0}
+#cdIcons header{padding-top:18px}
+#cdIcons header>div{flex:1;min-width:0}
+#cdIcons header strong{font-size:17px;letter-spacing:.02em}
+#cdIcons header span{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;color:var(--muted)}
+#cdIcons :is(input:not([type=checkbox]),select){color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:7px 9px;min-width:0;font:inherit}
+#cdIcons [data-id=scope]{margin-top:3px;font-size:12px}
+#cdIcons [data-id=uploader],#cdIcons [data-id=pack]{flex-wrap:wrap;background:var(--surface-alt);flex-shrink:0}
+#cdIcons [data-id=uploader] small{width:100%;color:var(--muted)}
+#cdIcons [data-id=uploader] input{flex:1}
+#cdIcons .cd-ic-find{justify-content:space-between;flex-wrap:wrap;padding-top:6px}
+#cdIcons [data-id=families]{display:flex;gap:2px;align-items:center;border-radius:11px;padding:3px;background:var(--surface-alt);overflow:auto}
+#cdIcons [data-id=families] button,#cdIcons [data-pick]{padding:7px 10px;border:0;flex:none;background:transparent;color:var(--muted);font:inherit;border-radius:9px;cursor:pointer}
+#cdIcons [data-id=families] button:hover,#cdIcons [data-id=families] button[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 1px 4px #16234210}
+#cdIcons [data-id=grid]{display:grid;grid-template-columns:repeat(auto-fill,minmax(70px,1fr));align-content:start;gap:5px;overflow:auto;min-height:94px;height:min(43dvh,372px);padding:6px 17px 16px;scrollbar-gutter:stable}
+#cdIcons [data-pick]{display:grid;justify-items:center;gap:7px;padding:13px 3px 9px;color:var(--ink);min-width:0;align-items:center;border-radius:12px}
+#cdIcons [data-pick] span{max-width:100%;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;font-size:12px}
+#cdIcons [data-pick]:hover{background:var(--surface-alt)}
+#cdIcons [data-pick][aria-pressed=true]{background:var(--accent-soft);color:var(--accent);box-shadow:inset 0 0 0 1.5px var(--accent)}
+#cdIcons [role=alert]:not(:empty){padding:8px 20px;color:var(--ink);background:var(--accent-soft)}
+#cdIcons footer{flex-wrap:wrap;background:var(--surface-alt);min-height:58px}
+#cdIcons footer label{white-space:nowrap;display:flex;align-items:center;gap:4px}
+#cdIcons [data-id=sample]{margin-right:auto;display:flex;align-items:center;gap:9px;overflow-wrap:anywhere;min-width:88px;flex:1}
+#cdIcons [data-id=sample] svg{flex:none;color:var(--accent)}
+#cdIcons[aria-busy=true] button{pointer-events:none;opacity:.6}
+@media(max-width:540px){#cdIcons :is(header,footer,section){padding:10px 12px}#cdIcons .cd-ic-find input{flex:1;min-width:120px}#cdIcons [data-id=sample]{flex-basis:100%}#cdIcons [data-id=grid]{padding:6px 10px;grid-template-columns:repeat(auto-fill,minmax(59px,1fr))}}

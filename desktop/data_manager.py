@@ -123,7 +123,7 @@ def replace_data(base, root, marker, operation):
             raise StorageError("数据复制校验失败，已取消操作。")
         # Older snapshots may predate personal settings.
         if restoring and not single:
-            for name in ("trial-drafts.json", "toolbar-preferences.json", "ai-edit-rules.json", "part-presets.json", "design-hub.json"):
+            for name in ("trial-drafts.json", "toolbar-preferences.json", "library-hidden.json", "ai-edit-rules.json", "part-presets.json", "icon-library.json", "design-hub.json"):
                 if not (staged/name).exists() and (root/name).is_file():
                     shutil.copy2(root/name, staged/name)
         check_databases(staged,True)

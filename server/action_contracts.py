@@ -25,18 +25,24 @@ def catalog(store, records=None):
     enabled = {r["id"]:r for r in records if r and r["enabled"] and not r["locallyModified"]}
     result = {}
     manifest = library_asset(store, "registry.json")
-    if not enabled or not manifest:
+    if not enabled:
         return result
-    for part in json.loads(manifest)["runtime"]["catalogs"]:
-        raw = library_asset(store, part["file"])
-        if sha256_bytes(raw) != part["sha256"]:
-            continue
-        registry = json.loads(raw)
+    catalogs = []
+    addons = getattr(store, "side_libraries", None) or {}
+    if manifest:
+        for part in json.loads(manifest)["runtime"]["catalogs"]:
+            raw = library_asset(store, part["file"])
+            if sha256_bytes(raw) == part["sha256"]:
+                data = json.loads(raw)
+                if data["registryId"] not in addons:
+                    catalogs.append((data, part.get("optional")))
+    catalogs.extend((lib.doc, True) for lib in addons.values() if lib)
+    for registry, private in catalogs:
         for item in registry["items"]:
             record = enabled.get(item["id"])
             if not record or not item.get("contracts") or record["sourceId"] != registry["registryId"]:
                 continue
-            if part.get("optional"):
+            if private:
                 if not is_private_pack(store, record):
                     continue
             else:

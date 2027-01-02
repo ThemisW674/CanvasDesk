@@ -9,7 +9,7 @@ import threading
 
 from desktop.storage import StorageError, open_store
 from desktop.data_manager import manage
-from desktop import client_update
+from desktop import client_update, catalog_admin
 from server import agent, projects, tasks
 from server.local_library import Shelf
 
@@ -93,6 +93,8 @@ if __name__=="__main__":
         try:
             request = json.load(sys.stdin.buffer)
             handler = client_update.dispatch if request.get("action") in ("client-check","client-download","client-finish") else manage
+            if request.get("action") in ("catalog-login","catalog-browser","catalog-archive","catalog-restore"):
+                handler = catalog_admin.dispatch
             result = handler(Path(sys.argv[2]), request)
         except StorageError as exc:
             result = {"error":str(exc)}

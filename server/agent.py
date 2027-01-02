@@ -58,6 +58,7 @@ OPS = {
     "add_scene": ("id", "title", "palette", "far", "mid", "near"),
     "set_chart": ("id", "chart"),
     "set_color": ("id", "region", "channel", "color"),
+    "set_palette": ("id", "scope", "scheme"),
     "set_density": ("id", "density"),
     "set_visibility": ("id", "visibility"),
     "set_motion": ("id", "part", "recipe"),
@@ -101,6 +102,8 @@ TOOLS = [
              "changes": {"type":"array","minItems":1,"maxItems":20,"items":{
                  "type":"object","required":["op"],"additionalProperties":False,"properties":{
                      "op":{"type":"string","enum":list(OPS)}, "id":{"type":"string"},
+                     "scope":{"type":"string","enum":["project","page","block","chart"]},
+                     "scheme":{"type":"string","maxLength":40},
                      **{k:{"type":"integer","minimum":0,"maximum":4096} for k in ("top","right","bottom","left")},
                      "x":{"type":"number","minimum":0,"maximum":11}, "width":{"type":"number","minimum":1,"maximum":12},
                      "y":{"type":"number","minimum":0,"maximum":1000000},
@@ -144,7 +147,7 @@ TOOLS = [
                      "target":{"type":"string"}, "position":{"type":"integer","minimum":1},
                      "span":{"type":"integer","minimum":1,"maximum":12}}}}}),
     tool("canvas_check_status", "Poll a canvas_check ID every 2 seconds. Review warnings, size changes and business checks on synthetic records. A skip is not a pass. No proposal is created.",{"id":{"type":"string"}}),
-    tool("proposal_status", "Read the latest proposal outcome. Applied means a draft, not a saved page.")
+    tool("proposal_status", "Read the latest outcome. Applied is a draft. When saved, check verification separately for pass, attention, stale or unavailable.")
 ]
 
 
@@ -217,8 +220,21 @@ def check_property(c, scope, page, added, specs):
         raise ValueError(spec["label"]+"只接受限长纯文本，不接受模板变量、网址或认证信息。")
     elif "choices" in spec and value not in spec["choices"]:
         raise ValueError(spec["label"]+"选项无效。")
+    if (key in ("cardDecor","cardPeer","buttonFeedback","stateArt","taskPresentation","rankStyle") or key=="tablePreset" and value in ("T11","T12","T13","T14")
+            or key=="fieldView" and value not in ("plain","tag","percent","lines")):
+        if scope.get("presetVersions",{}).get("table-clean") != 1:
+            raise ValueError("请先挂载工作台样式预设。")
+    if key in ("iconRef","iconOnly"):
+        if not item or key == "iconRef" and (value.startswith("own-") or value == "personal"):
+            raise ValueError("请选择当前积木提供的通用图标。个人图标请在图标库手动选择。")
     if key=="groupView" and scope.get("selection"):
         raise ValueError("组合呈现会影响同组积木，请在页面范围审核。")
+    if key in ("rangeView","rangeStep","rangeApply") and (not item or scope.get("presetVersions",{}).get("distribution-filter") != 1):
+        raise ValueError("请先挂载支持分布筛选的通用库并共享当前属性。")
+    if spec.get("studio") and (not item or item.get("locked") or not scope.get("paletteVersion")
+            or not any(r.get("property")==key and r.get("part")==part and not r.get("locked")
+                       and value in r.get("choices", []) for r in item.get("properties", []))):
+        raise ValueError("附属预设或字段在当前积木不可用，请核对已挂载版本和选择范围。")
     if key=="familyPreset":
         preset=preset_registry().get(value)
         if (not item or not preset or not preset.get("family") or preset.get("requires")!=kind
@@ -230,7 +246,7 @@ def check_property(c, scope, page, added, specs):
     if item:
         if key=="span" and item.get("grouped"):
             raise ValueError("组合成员请先调整组合。")
-        if spec.get("shared") or key=="agg":
+        if spec.get("shared") or key in ("agg","tablePreset","stateArt","taskPresentation","rankStyle","rangeView","rangeApply","selectionTools"):
             row=next((r for r in item.get("properties",[]) if r.get("property")==key and r.get("part")==part),None)
             if key in ("treeFirst","treeSecond") and value!="-" and value not in item.get("presetFields",{}):
                 raise ValueError("层级仅允许使用可见的已授权字段。")
@@ -262,7 +278,14 @@ def public_properties(rows, shared, specs):
             result["label"]=row["label"]
         if spec.get("options") and isinstance(row.get("choices"), list):
             result["choices"]=[s for s in row["choices"] if isinstance(s,str) and re.fullmatch(r"[\w-]{1,80}",s)]
+        if (row["property"] in ("tablePreset","fieldView") and not result.get("locked")
+                and row.get("suggested") in result.get("choices",[]) and row["suggested"] in spec.get("choices",[])):
+            result["suggested"]=row["suggested"]
         yield result
+
+
+CHART_PAINT = ("plot", "bars", "negative", *(f"slice{i}" for i in range(1,7)))
+PAINT_REGION = re.compile(r"whole|title|actions|tools|head|base|rows|sum|foot|canvas|nav|heading|header|footer|(?:item|column):[\w-]{1,80}" + "|" + "|".join(CHART_PAINT))
 
 
 def public_paint(styles, shared):
@@ -270,7 +293,7 @@ def public_paint(styles, shared):
         return {}
     clean={}
     for key, colors in styles.items():
-        if (not isinstance(colors,dict) or not re.fullmatch(r"whole|title|actions|tools|head|base|rows|sum|foot|canvas|nav|heading|header|footer|(?:item|column):[\w-]{1,80}",key)
+        if (not isinstance(colors,dict) or not PAINT_REGION.fullmatch(key)
                 or (key.startswith("column:") and not shared)):
             continue
         values={k:v for k,v in colors.items() if k in ("bg","text","edge") and isinstance(v,str)
@@ -292,7 +315,9 @@ PRESET_USAGE = ("按 preset_search 或 presets 的编号和 version 引用，禁
     "文档组件从 component_reference 或 componentReferences 查询，reference.props 只供理解，params 仅用 CanvasDesk 列出的字段键。"
     "family 是基础积木入口。单项用 add_preset。已有积木有 familyPreset 时，用 set_property、part=self 和其 choices 内的已挂载编号切换，保留映射。"
     "按文档生成可复用高级积木时用 add_component，id 最长48、title、target、parts。"
-    "parts 含 2 至 4 项，每项只有 preset、version 和 params，均需 reference 且已挂载。上下级字段不同。"
+    "parts 含 2 至 4 项，每项只有 preset、version 和 params，均需 reference 或带 sample 的 surface 且已挂载。上下级字段不同。"
+    "section 是一组已映射的子预设，可直接 add_preset，id 最长48。优先选择可用且符合 use 的项，遵守 avoid 和 fallback。"
+    "用户要求自动搭配时优先使用 properties 的 suggested。仍须提交 set_property，保留手工覆盖、业务动作和数据绑定。"
     "只提交配置，人工审核后可将组合保存到附属库。")
 
 
@@ -303,15 +328,17 @@ def preset_search(query, state, limit=None):
         key,spec=item
         title=spec["name"].lower()
         ref=spec.get("reference",{})
-        text=" ".join([title,key,spec["category"],spec.get("family",""),spec.get("requires",""),spec.get("hint",""),ref.get("component",""),ref.get("library","")]).lower()
+        text=" ".join([title,key,spec["category"],spec.get("family",""),spec.get("requires",""),spec.get("hint",""),ref.get("component",""),ref.get("library",""),spec.get("use","")]).lower()
         return sum(100 if w in (key,title) else 30 if w in text or title in w else
                    sum(1 for i in range(len(w)-1) if w[i:i+2] in text) for w in words)
     registry=preset_registry()
-    matches=sorted(((k,score((k,spec))) for k,spec in registry.items()),key=lambda pair:-pair[1])
+    omit=set(state.get("omittedPresets", []))
+    matches=sorted(((k,score((k,spec))) for k,spec in registry.items() if k not in omit),key=lambda pair:-pair[1])
     minimum=2 if matches and matches[0][1]>=30 else 1
     ids=[k for k,rank in matches if not words or rank>=minimum][:limit]
     ids+= [ref["preset"] for k in ids for ref in registry[k].get("bind",{}).values()]
-    return {k:dict(registry[k],available=state.get("presetVersions",{}).get(k)==registry[k]["version"]) for k in ids}
+    ids+= [sub for k in ids for sub in registry[k].get("section",[])]
+    return {k:dict(registry[k],available=state.get("presetVersions",{}).get(k)==registry[k]["version"]) for k in ids if k not in omit}
 
 
 def check_preset(c,scope,page,added):
@@ -336,6 +363,8 @@ def check_preset(c,scope,page,added):
         if not isinstance(v,str) or not (v in kind if isinstance(kind,list) else
                 v in fields and (kind=="field" or fields[v]==kind or kind=="date" and fields[v]=="text")):
             raise ValueError("请核对预设参数和目标表可见字段，先授权共享文字与字段。")
+    if spec.get("surface") and params.get("valueField") and params["valueField"] in (params.get("reference"),params.get("groupField")):
+        raise ValueError("请为数值和参考选择不同字段。")
     if spec.get("reference") and params.get("parent") and params["parent"]==params["child"]:
         raise ValueError("请选择不同的上级与下级字段。")
     if params.get("rowField") and params["rowField"]==params["colField"]:
@@ -347,6 +376,10 @@ def check_preset(c,scope,page,added):
                 or not current(ref["preset"],ref["version"])
                 or registry[ref["preset"]]["outputs"][ref["output"]]!=spec["inputs"][port]):
             raise ValueError("预设参数映射不匹配，请按 bind 引用已注册的版本和输出。")
+    if spec.get("section"):
+        parts = [dict(preset=name, version=registry[name]["version"],
+                      params={k:params[k] for k in registry[name]["params"]}) for name in spec["section"]]
+        return check_component(dict(c,parts=parts),scope,page,added)
     ids=[c["id"]]
     if bindings or c["preset"]=="price-volume":
         ids.append(c["id"]+"_peer")
@@ -363,8 +396,9 @@ def check_component(c, scope, page, added):
             and isinstance(c["parts"], list) and 2 <= len(c["parts"]) <= 4):
         raise ValueError("组合需要 2 至 4 个已登记的组件。")
     for index, part in enumerate(c["parts"]):
+        spec = preset_registry().get(part["preset"], {}) if isinstance(part, dict) and isinstance(part.get("preset"), str) else {}
         if not (isinstance(part, dict) and set(part) == {"preset","version","params"}
-                and isinstance(part["preset"], str) and preset_registry().get(part["preset"], {}).get("reference")):
+                and (spec.get("reference") or spec.get("surface") and spec.get("sample"))):
             raise ValueError("只接受已登记组件的版本和参数。")
         key = c["id"] + (f"_part{index+1}" if index else "")
         check_preset(dict(part, id=key, title=c["title"], target=c["target"], bindings={}), scope, page, added)
@@ -414,12 +448,24 @@ def valid_edges(item):
     return isinstance(item,dict) and all(type(item.get(k)) is int and 0<=item[k]<=4096 for k in ("top","right","bottom","left"))
 
 
+def _within_part(focus,change):
+    if focus.startswith("head_"):
+        return (change.get("property")=="partStyle" and change.get("part")==focus or
+                change.get("property") in ("fieldLabel","headerAlign","headerShift") and change.get("part")==focus[5:])
+    return change.get("region")==focus and change.get("channel")=="bg"
+
+
 def allowed_operations(state):
+    if state.get("partFocus"):
+        op="set_property" if state["partFocus"].startswith("head_") else "set_color"
+        return {op:OPS[op]}
     allowed = dict(OPS)
+    if not state.get("paletteIds"):
+        allowed.pop("set_palette")
     if state.get("selection"):
         allowed = {k:v for k,v in allowed.items() if k.startswith("set_") or k in ("rename","resize","copy_style","place_block")}
     if state.get("appearanceOnly"):
-        allowed = {k:v for k,v in allowed.items() if k in ("set_property","set_color","set_density","set_motion","copy_style")}
+        allowed = {k:v for k,v in allowed.items() if k in ("set_property","set_color","set_palette","set_density","set_motion","copy_style")}
     if state.get("shareProperties") and not state.get("appearanceOnly") and "structure" not in state:
         allowed["plan_demo"]=OPS["plan_demo"]
     else:
@@ -431,6 +477,10 @@ def validate(changes, state=None):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 20:
         raise ValueError("一次提交 1 到 20 项修改。")
     scope = state or {}
+    focus = scope.get("partFocus")
+    if focus and any(not isinstance(c,dict) or not isinstance(c.get("op"),str)
+                     or c["op"] not in allowed_operations(scope) or not _within_part(focus,c) for c in changes):
+        raise ValueError("只允许修改当前选中的表头或图表色位。")
     # Only inspect generated UI labels. Field names, data and existing content are never rewritten.
     def check_labels(item):
         if isinstance(item,list):
@@ -455,7 +505,7 @@ def validate(changes, state=None):
             raise ValueError("建站提案需在独立范围中整组审核。")
         return site_plan.expand(changes[0],scope.get("structure"),scope.get("page"),not scope.get("blocks"))
     pages = {s.get("page"):s for s in [scope, *scope.get("extraPages", [])]}
-    added, motion_targets = {}, set()
+    added, motion_targets, palette_targets = {}, set(), set()
     instances={(p.get("page"),b.get("id")):b.get("master") for p in pages.values()
                for b in p.get("blocks",[]) if b.get("instance") and isinstance(b.get("id"),str)}
     def find_block(pid,bid):
@@ -477,6 +527,25 @@ def validate(changes, state=None):
             check_property(c,scope,target,added,property_spec())
         elif scope.get("appearanceOnly") and c["op"] not in allowed_operations(scope):
             raise ValueError("仅外观模式禁止改动内容、数据、布局或连线。")
+        if c["op"]=="set_palette":
+            kind,bid,scheme=c["scope"],c["id"],c["scheme"]
+            if not scope.get("paletteIds") or scheme not in ["inherit",*scope["paletteIds"]]:
+                raise ValueError("请使用已挂载配色库中的方案编号。")
+            if kind=="project":
+                if (bid!="project" or not scope.get("projectPalette") or scope.get("selection") or
+                        scope.get("extraPages") or "structure" in scope or "page" in c or len(changes)!=1):
+                    raise ValueError("整个项目配色需要单独授权和提案。")
+            elif kind=="page":
+                if bid!="page" or scope.get("selection"):
+                    raise ValueError("改整页配色须授权完整页面。")
+            else:
+                block=find_block(page,bid)
+                if not block or kind not in ("block","chart") or kind=="chart" and block.get("type") not in ("chart-deck","mini-chart"):
+                    raise ValueError("配色目标不存在或图表类型不匹配。")
+            key=(page,kind,bid)
+            if key in palette_targets:
+                raise ValueError("每个对象的同一层级只能指定一次配色。")
+            palette_targets.add(key)
         if c["op"]=="canvas_insets" and (c["id"]!="page" or not valid_edges(c)):
             raise ValueError("画布边距请指定 page 和四个非负整数。")
         if c["op"]=="place_block":
@@ -562,8 +631,17 @@ def validate(changes, state=None):
                 if not isinstance(v,str) or not re.fullmatch(r"#[\da-fA-F]{6}(?:[\da-fA-F]{2})?|inherit",v):
                     raise ValueError("颜色应为六位或八位 HEX，也可使用 inherit。")
             elif k == "region":
-                if not isinstance(v,str) or not re.fullmatch(r"whole|title|actions|tools|head|base|rows|sum|foot|canvas|nav|heading|header|footer|(?:item|column):[\w-]{1,80}",v):
+                if not isinstance(v,str) or not PAINT_REGION.fullmatch(v):
                     raise ValueError("请选择已支持的填色区域。")
+                if v in ("nav","header","footer"):
+                    raise ValueError("项目菜单、页眉和页脚属于全站设置，请使用项目油漆桶。")
+                if v in CHART_PAINT:
+                    if c["channel"]!="bg" and not (v=="plot" and c["channel"]=="edge"):
+                        raise ValueError("请核对图表颜色通道。")
+                    block=find_block(page,c["id"])
+                    kind=block.get("type") if block else added.get((page,c["id"])) if isinstance(c["id"],str) else None
+                    if kind not in ("mini-chart","chart-deck") or (kind=="mini-chart" and v.startswith("slice")):
+                        raise ValueError("请选择有该部位的图表积木。")
             elif k == "title":
                 if not isinstance(v, str) or not v.strip() or len(v)>80 or re.search(r"[<>\x00-\x1f]",v):
                     raise ValueError("标题应为 1 至 80 个字符的纯文本。")
@@ -634,6 +712,24 @@ def public_state(raw, *, nested=False, shared=False):
     if not nested and isinstance(raw.get("presetVersions"),dict):
         state["presetVersions"]={k:d["version"] for k,d in preset_registry().items()
             if type(raw["presetVersions"].get(k)) is int and raw["presetVersions"][k]==d["version"]}
+    def palette_id(value):
+        return isinstance(value,str) and value!="inherit" and re.fullmatch("[a-z][a-z0-9-]{0,39}",value)
+    if palette_id(raw.get("pagePalette")):
+        state["pagePalette"]=raw["pagePalette"]
+    if not nested:
+        omit=[k for k in items(raw,"omittedPresets") if isinstance(k,str) and k in preset_registry()]
+        if omit:
+            state["omittedPresets"]=sorted(set(omit))
+            for key in omit:
+                state.get("presetVersions",{}).pop(key,None)
+        if "recipeIds" in raw:
+            state["recipeIds"]=[k for k in items(raw,"recipeIds") if palette_id(k)][:32]
+        palettes=list(dict.fromkeys(k for k in items(raw,"paletteIds") if palette_id(k)))[:64]
+        version=raw.get("paletteVersion")
+        if palettes and isinstance(version,str) and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}",version):
+            state.update(paletteIds=palettes,paletteVersion=version)
+            if palette_id(raw.get("activeProjectPalette")):
+                state["activeProjectPalette"]=raw["activeProjectPalette"]
     if raw.get("motionLibrary") is True:
         state["motionLibrary"]=True
     if not all(isinstance(state.get(k),str) and state[k] for k in ("page","revision")):
@@ -647,6 +743,9 @@ def public_state(raw, *, nested=False, shared=False):
     state["blocks"]=[]
     for block in items(raw,"blocks"):
         entry=fields(block,"id title type span grouped source visible density chart")
+        for key in ("blockPalette","chartPalette"):
+            if palette_id(block.get(key)):
+                entry[key]=block[key]
         if valid_placement(block.get("placement")) and not block.get("grouped"):
             entry["placement"]=fields(block["placement"],"x y width")
         if isinstance(block.get("master"),dict):
@@ -699,12 +798,32 @@ def public_state(raw, *, nested=False, shared=False):
         state["blocks"]=[b for b in state["blocks"] if b.get("id") in selection]
         state["links"]=[l for l in state["links"] if l.get("from") in selection and l.get("to") in selection]
         state["sources"]=list(dict.fromkeys(b["source"] for b in state["blocks"] if b.get("source")))
+    if "partFocus" in raw:
+        focus=raw["partFocus"]
+        if nested or len(selection)!=1 or not isinstance(focus,str) or len(focus)>80:
+            raise ValueError("请选择一个可编辑部位。")
+        block=state["blocks"][0]
+        if block.get("type")=="fin-grid" and shared and focus.startswith("head_"):
+            keep=[r for r in block.get("properties",[]) if _within_part(focus,r)]
+            if not any(r["property"]=="fieldLabel" for r in keep):
+                raise ValueError("请先确认表头共享范围。")
+            block["properties"]=keep
+            block.pop("presetFields",None)
+            block.pop("paint",None)
+        elif block.get("type") in ("chart-deck","mini-chart") and focus in CHART_PAINT and focus!="plot":
+            block["properties"]=[]
+            block["paint"]={k:v for k,v in block.get("paint",{}).items() if k==focus}
+        else:
+            raise ValueError("此部位不在当前共享范围。")
+        state["partFocus"]=focus
     if "structure" in raw:
         if selection or extra or raw.get("appearanceOnly"):
             raise ValueError("规划网站时请取消局部选择和仅改外观。")
         state["structure"]=site_plan.outline(raw["structure"])
         if "data" in state["structure"]:
             state["sources"]=[m["id"] for m in state["structure"]["data"]]
+    if state.get("paletteIds") and raw.get("projectPalette") is True and not (selection or extra or "structure" in state):
+        state["projectPalette"]=True
     if raw.get("appearanceOnly") is True:
         state["appearanceOnly"]=True
     if raw.get("shareBrief") is True:
@@ -754,8 +873,96 @@ def public_measure(raw,state):
 
 def scope_key(state):
     return (state.get("designGuide"), [p["page"] for p in state.get("extraPages",[])], state.get("selection"),
-            state.get("appearanceOnly"), state.get("shareProperties"), "structure" in state, "brief" in state, "models" in state,
-            state.get("structure",{}).get("data"))
+            state.get("appearanceOnly"), state.get("partFocus"), state.get("shareProperties"), "structure" in state, "brief" in state, "models" in state,
+            state.get("structure",{}).get("data"),state.get("projectPalette"),state.get("paletteIds"),state.get("paletteVersion"),
+            state.get("recipeIds"),state.get("omittedPresets"))
+
+
+def mounted_palettes(manifest, state):
+    if not state.get("paletteIds") or state.get("paletteVersion")!=manifest.get("registryVersion"):
+        return []
+    return [{k:p[k] for k in ("id","name","use")} for p in manifest.get("colorLibrary",[])
+            if p["id"] in state["paletteIds"]]
+
+
+DESIGN_PRESET_USAGE = ("从 designPresets 的 layers 中选择样式 look、配色 palette、动效 motion、动作 action。"
+    "向明确指定的现有同类目标提案，给每个所选操作补 id，按此顺序展开为 changes，可单用或替换其中一层。"
+    "若用户只要求调整外观，不得带入筛选时机或勾选操作。不得改动数据绑定和手动填色。"
+    "说明直接修改、即时显示与操作后才变化的内容。fieldLabel 不改字段键或计算，手机记录和同字段区间标签会跟随。"
+    "rangeApply 影响筛选时机，筛选后联动表格和依赖结果的统计。共用数据源不等于修改流程；不确定的引用留待本机核对。"
+    "图表优先使用原生金融图形、统一线性图标、项目强调色和等宽数字，保留显式配色，不添加虚构走势或装饰图例。")
+
+
+def design_presets(manifest,state,query=""):
+    from .registry import valid_design_preset
+    if state.get("partFocus") or not state.get("motionLibrary"):
+        return []
+    schemes={p["id"] for p in mounted_palettes(manifest,state)}
+    if not schemes:
+        return []
+    result=[]
+    for item in manifest.get("designPresets",[]):
+        if not valid_design_preset(item,schemes) or "recipeIds" in state and item["id"] not in state["recipeIds"]:
+            continue
+        if item["type"]=="ui-interval" and state.get("presetVersions",{}).get("distribution-filter")!=1:
+            continue
+        if query and not any(q.lower() in ("组合预设 "+item["name"]+" "+item["type"]+" "+item["id"]).lower()
+                             for q in query.split()):
+            continue
+        layers={k:v for k,v in item["layers"].items() if k!="action" or not state.get("appearanceOnly")}
+        result.append(dict(item,layers=layers))
+    return result
+
+
+STUDIO_USAGE = ("studioPresets 为已挂载积木的可选预设。针对明确指定的已有积木按 properties.choices 核对。"
+                "使用 set_property、part=self、property=所选预设的 property、value=预设 id，inherit 仅清除此层。"
+                "字段映射用 patternLabel、patternValue、patternGroup、patternDate、patternPeer，仅引用已共享选项，- 为自动。"
+                "样式、配色、动效、动作分别选择。仅在要求配套色时追加 set_palette，切勿覆盖个人设置。"
+                "筛选类预设会在用户操作后联动目标表及其下游。试算、预约、标记与演示不写入业务数据。")
+
+
+def studio_presets(manifest, state, query=""):
+    from .registry import valid_studio_preset
+    schemes = {p["id"] for p in mounted_palettes(manifest, state)}
+    if not schemes or state.get("partFocus"):
+        return []
+    choices = {(r["property"], value) for page in [state, *state.get("extraPages", [])]
+               for block in page.get("blocks", []) if not block.get("locked")
+               for r in block.get("properties", []) if not r.get("locked")
+               for value in r.get("choices", []) if r.get("property", "").startswith("pattern")}
+    result = []
+    for p in manifest.get("studioPresets", []):
+        if not valid_studio_preset(p, schemes) or (p["property"],p["id"]) not in choices:
+            continue
+        if state.get("appearanceOnly") and p["property"] not in ("patternStyle","patternMotion"):
+            continue
+        search = " ".join([p["id"], p["name"], p["hint"], p["property"], *p["types"]]).lower()
+        if query and not any(word.lower() in search for word in query.split()):
+            continue
+        result.append({k: v for k,v in p.items() if k != "hint"})
+    return result
+
+
+def check_palette_source(store, state, changes):
+    selected=[c["scheme"] for c in changes if c["op"]=="set_palette"]
+    requested = [c for c in changes if c["op"] == "set_property" and c["property"].startswith("pattern")]
+    if selected or requested:
+        from .action_contracts import library_asset
+        catalog=library_asset(store,"registry.json")
+        manifest = json.loads(catalog) if catalog else {}
+        ids={p["id"] for p in mounted_palettes(manifest,state)}
+        if requested:
+            available = studio_presets(manifest,state)
+            for c in requested:
+                page = next((p for p in state.get("extraPages",[]) if p.get("page")==c.get("page")),state)
+                kind = next((b["type"] for b in page.get("blocks",[]) if b["id"]==c["id"]),None)
+                if not any(("*" in p["types"] or kind in p["types"]) and
+                           (p["property"] == c["property"] and c["value"] in (p["id"],"inherit") or
+                            c["property"] in ["pattern"+field.title() for field in p["fields"]])
+                           for p in available):
+                    raise ValueError("附属预设已变化，请重新挂载并核对目标积木。")
+        if not ids or any(key!="inherit" and key not in ids for key in selected):
+            raise ValueError("项目配色库已变化，请重新挂载并生成提案。")
 
 
 def block_catalog(store=None, guide=None, state=None, query=""):
@@ -767,7 +974,18 @@ def block_catalog(store=None, guide=None, state=None, query=""):
     path=Path(__file__).resolve().parents[1]/"docs/block-capabilities.json"
     catalog=json.loads(path.read_text("utf-8"))
     native=action_contracts.library_asset(store,"registry.json")
-    return dict(operations=allowed_operations(state or {}),layoutUsage="canvas_insets 使用 id=page 和 top、right、bottom、left 四个像素整数。仅已有 placement 的独立积木用 place_block，x 从 0 起，width 至少 1 列，两者允许小数且相加不超过 12，y 为距顶像素。link_master 用 sourcePage 与 source 指定同类母版，id 为目标实例。sync_master 同步其外观并保留本地改动，unlink_master 按 id 解除关联。禁止嵌套或跨未授权页。copy_style 以本页 source 作格式刷，只改 id 的通用外观。auto_layout 对连续独立 members 排版，id 为首个，columns 为 0 自动或 1/2/3，清空外边距。先看 measurement.editor，单位为 CSS 像素。局部隐藏优先 partDisplay=hide，末尾独立表格用 heightMode=viewport。整块删除 delete_block 会断开连线，需明确要求。group_blocks 将 id 放到 neighbor 的 edge 侧。detach_block 拆出单块，ungroup 解散所在组，distribute 用 members 首项作 id。整页授权才可调整组合。group_axis 使用 row 或 stack，group_width 支持 6、8、12 列，group_weights 依 groups.members 顺序提供每项大于 0 且不超过 12 的数值。排版预览后核对 desktop/tablet/phone，unsupported 需人工复核。",services=services,properties=property_spec(),siteUsage=site_plan.USAGE,
+    manifest=json.loads(native) if native else {}
+    state=state or {}
+    palettes=mounted_palettes(manifest,state)
+    operations=allowed_operations(state)
+    if not palettes:
+        operations.pop("set_palette",None)
+    return dict(operations=operations,palettes=palettes,
+                designPresets=design_presets(manifest,state),designPresetUsage=DESIGN_PRESET_USAGE,
+                studioPresets=studio_presets(manifest,state),studioUsage=STUDIO_USAGE,
+                paletteUsage="配色库使用 set_palette。scheme 取 palettes 的 id，inherit 清除该层。scope 为 page 时 id=page；block 或 chart 时 id 为已有积木编号，chart 仅改图表绘图区。"
+                             "仅 projectPalette=true 且用户明确要求整个项目时单独提案 scope=project、id=project，不传 page。手动填色优先，图表、积木、页面、项目依次继承。不可用时提示挂载，勿用近似色替代。",
+                layoutUsage="canvas_insets 使用 id=page 和 top、right、bottom、left 四个像素整数。仅已有 placement 的独立积木用 place_block，x 从 0 起，width 至少 1 列，两者允许小数且相加不超过 12，y 为距顶像素。link_master 用 sourcePage 与 source 指定同类母版，id 为目标实例。sync_master 同步其外观并保留本地改动，unlink_master 按 id 解除关联。禁止嵌套或跨未授权页。copy_style 以本页 source 作格式刷，只改 id 的通用外观。auto_layout 对连续独立 members 排版，id 为首个，columns 为 0 自动或 1/2/3，清空外边距。先看 measurement.editor，单位为 CSS 像素。局部隐藏优先 partDisplay=hide，末尾独立表格用 heightMode=viewport。整块删除 delete_block 会断开连线，需明确要求。group_blocks 将 id 放到 neighbor 的 edge 侧。detach_block 拆出单块，ungroup 解散所在组，distribute 用 members 首项作 id。整页授权才可调整组合。group_axis 使用 row 或 stack，group_width 支持 6、8、12 列，group_weights 依 groups.members 顺序提供每项大于 0 且不超过 12 的数值。排版预览后核对 desktop/tablet/phone，unsupported 需人工复核。",services=services,properties=property_spec(),siteUsage=site_plan.USAGE,
                 demoUsage="用户明确要求录制或规划示教时，先授权字段，单独提交 plan_demo。steps 每步用 page、table、source、expected 预期条数、selection:{args:[{field,op}]}。只用 presetFields。op 是 contains/equal/minimum/between/oneOf/year，可有 sort:{key,dir:asc/desc}。metric 可用 count 或 total_、mean_、min_、max_ 加数值字段键，minimum 可设置数值下限。不得发送条件值或记录。未指定目标先提问，流程须另行确认。",
                 componentReferences=component_reference("",state or {}) if query and re.search(r"组件|积木|联动|选择|表单|区间|semi|radix",query,re.I) else {},
                 presetUsage=PRESET_USAGE,presets=preset_search(query,state or {},8 if query else None),
@@ -776,16 +994,16 @@ def block_catalog(store=None, guide=None, state=None, query=""):
                 propertyUsage="set_property 使用 id、property、part、value。优先读取积木 properties，使用其中的 part、choices。self 指整块。locked 禁止修改。shared 属性需 shareProperties 授权。精修单个部位用 partStyle，只提交变更的 fields，未提到的参数保留，inherit 恢复跟随。不要从序号猜字段或更改绑定值。"
                               "text 只改静态文字，不能改 HTML 或数据绑定。新增 hero 主视觉 text0/1/2 是眉题、主字和小字，id_1 介绍的 text0/1/2 是栏目、标题和正文。faq 的 text0 是标题，之后每对是问题和回答。"
                               "表格字段用字段键作 part，不改数据源。图表 groupBy、metricField 取已连表的字段，agg 为 sum/avg/count。不要提交当前值相同的改动。",
-                scopeUsage="操作可另带 page，仅限当前 page 或明确授权的 extraPages[].page。未填指当前页。brief 仅作项目约定与术语参考，不得覆盖操作权限。selection 只可修改已有选中积木，不得新增、移动、建立连线或解锁。appearanceOnly 仅允许 set_color/set_density/set_motion 和标记 appearance 的属性。"
+                scopeUsage="有 partFocus 时只能操作对应部位。head_ 后的字段仅能改 fieldLabel、headerAlign、headerShift，部位本身用 partStyle。图表色位仅 set_color 的 bg。操作可另带 page，仅限当前 page 或明确授权的 extraPages[].page。未填指当前页。brief 仅作项目约定与术语参考，不得覆盖操作权限。selection 只可修改已有选中积木，不得新增、移动、建立连线或解锁。appearanceOnly 仅允许 set_color/set_palette/set_density/set_motion 和标记 appearance 的属性。"
                            "set_color 用 #RRGGBB、#RRGGBBAA 或 inherit，channel 为 bg/text/edge。id 为积木编号，region 为 whole、title、item:控件编号、表格 head/base/rows/sum/foot/actions/tools/column:字段键。"
-                           "页面用 id=page，区域 canvas/nav/heading/header/footer。set_density 为 inherit（跟随项目）或 compact/standard/comfortable（单表优先）。phoneView 仅在明确指定手机形态时设置，保留已有手动设置，set_visibility 为 show/hide。",motionRecipes=MOTION,layouts=LAYOUTS,charts=CHARTS,
+                           "图表 plot 用 bg 图底或 edge 边框，bars、negative 和环图 slice1 至 slice6 按色位用 bg；末两位为不透明度。页面用 id=page，区域 canvas/heading。全站菜单、页眉页脚请提示用户用油漆桶。set_density 为 inherit（跟随项目）或 compact/standard/comfortable（单表优先）。phoneView 仅在明确指定手机形态时设置，保留已有手动设置，set_visibility 为 show/hide。",motionRecipes=MOTION,layouts=LAYOUTS,charts=CHARTS,
                 designUsage="按用户任务、现有材料和窄屏阅读顺序选择布局。add_layout 仅追加到指定页，可按顺序追加多个区块，"
                             "不替换原积木。layout 限 canvas.layouts。title 填内容标题。金融图表用 set_chart 切换已有或本批新增图表，"
                             "chart 限 canvas.charts，保留关联，提醒核对字段和时间顺序。"
                             "用户请求原创分层插画时用 add_scene，需 canvas.layouts 包含 scene。palette 取 pine 雾林、sand 河谷或 night 城市。"
                             "根据主题设计 far、mid、near 三条轮廓，每条为 9 个 5-95 的整数，从左到右，数值越小越高。远景在上，前景在下。",
                 motionUsage="仅在 motionLibrary=true 时对当前页提案 set_motion。id 为现有积木编号。part 为该积木的按钮或指标卡编号，整块用 self。recipe 见 motionRecipes。一对象一项，不改动作、数据或项目默认。",
-                optionalLibrary=json.loads(native)["capabilities"] if native else {},
+                optionalLibrary=manifest.get("capabilities",{}),
                 serviceUsage="optionalLibrary 是可选库说明，浏览器挂载状态待核实。services 仅列出已启用且版本匹配的后端动作。flow 为真可在积木后端服务节点按 inputs 和 outputs 绑定字段名，"
                              "否则在原积木操作。仅可建议配置，不能用画布操作安装、执行或保存流程。",
                 blocks={k:v["name"] for k,v in catalog["blocks"].items()},
@@ -826,6 +1044,22 @@ def public_check(report,state,changes):
     if isinstance(impact,dict) and not state.get("selection"):
         result["impact"]={k:max(0,min(10000,impact[k])) if type(impact.get(k)) is int else 0
                           for k in ("added","removed","rebound")}
+    # Never echo local path labels, backstage names or hidden references to a requesting client.
+    for row in items("changeScope",20):
+        if not isinstance(row,dict) or type(row.get("operation")) is not int or not 0<=row["operation"]<len(changes):
+            continue
+        if row.get("kind") not in ("display","alias","hidden","remove","binding","add","filter","layout","edit"):
+            continue
+        summary=dict(operation=row["operation"],kind=row["kind"],manual=row.get("manual") is True)
+        if not state.get("selection"):
+            codes=("header","phone","interval","picker","reference","results","ranking","totals","detail",
+                   "selection","spacing","confirm","release","hiddenInput")
+            if isinstance(row.get("effects"),list):
+                summary["effects"]=[k for k in codes if k in row["effects"][:20]]
+            for k in ("related","wireCount"):
+                if type(row.get(k)) is int:
+                    summary[k]=min(10000,max(0,row[k]))
+        result.setdefault("changeScope",[]).append(summary)
     if type(report.get("existing")) is int:
         result["existing"]=max(0,min(10000,report["existing"]))
     for r in items("refined",60):
@@ -841,8 +1075,8 @@ def public_check(report,state,changes):
                 ref[k]=round(r[k],2)
         result.setdefault("refined",[]).append(dict(ref,operation=r["operation"],visible=r.get("visible") is True))
     for r in items("issues",100):
-        if not isinstance(r,dict) or r.get("code") not in ("invalid","unchanged","overflow","clipped","overlap","unsupported","unavailable","deferred","binding",
-                "phoneRows","cellCut","rowUnchanged","noRows","contrast","noContrast","partClip","partOverlap","partAbsent"):
+        if not isinstance(r,dict) or r.get("code") not in ("invalid","unchanged","overflow","clipped","overlap","unsupported","unavailable","deferred","binding","presetState",
+                "pageAccent","titleLine","titleLevel","phoneRows","cellCut","rowUnchanged","noRows","contrast","noContrast","partClip","partOverlap","partAbsent"):
             continue
         entry=dict(reference(r),code=r["code"])
         if type(r.get("operation")) is int and 0<=r["operation"]<len(changes):
@@ -850,6 +1084,11 @@ def public_check(report,state,changes):
         if type(r.get("pixels")) is int and 0<r["pixels"]<100000:
             entry["pixels"]=r["pixels"]
         result["issues"].append(entry)
+    for r in items("samples",4):
+        if (isinstance(r,dict) and isinstance(r.get("page"),str) and r["page"] in pages
+                and all(type(r.get(k)) is int for k in ("types","count","failed"))
+                and 1<=r["types"]<=128 and 0<=r["failed"]<=r["count"]==15*r["types"]):
+            result.setdefault("samples",[]).append({k:r[k] for k in ("page","types","count","failed")})
     if isinstance(report.get("business"),list):
         result["business"]=[]
         for row in items("business",200):
@@ -945,21 +1184,45 @@ class AgentBridge:
                         raise ValueError("请核对提案选择。")
                     validate([pending["changes"][i] for i in indexes],state)
                     s["accepted"] = indexes
+                last=pending["timeline"][-1]
+                if s["status"]=="pending":
+                    last.update(state=decision if decision in ("rejected","conflict") else "done",end=time.time())
+                elif s["status"]=="applied":
+                    pending["timeline"].append(dict(phase="apply",begin=last["end"],end=time.time(),
+                                                    state="done" if decision=="saved" else "stopped"))
+                if decision=="saved" and req.get("verify") is True:
+                    pending["verification"]={"state":"running"}
                 s["status"] = decision
             elif s["status"]=="pending" and pending["revision"] != state["revision"]:
+                pending["timeline"][-1].update(state="conflict",end=time.time())
                 s["status"]="conflict"
             if s.get("annotation") and state.get("revision")!=s["state"].get("revision"):
                 s["annotation"]=None
             s.update(state=state,seen=now)
             result=dict(pending=s["pending"] if s["status"]=="pending" else None,status=s["status"])
+            receipt=req.get("verification")
+            if (action=="sync" and s["status"]=="saved" and pending and pending.get("verification")=={"state":"running"}
+                    and isinstance(receipt,dict) and receipt.get("id")==pending["id"]
+                    and receipt.get("state") in ("pass","attention","stale","unavailable")):
+                # A receipt is local to this proposal. Never echo labels, sample values or page content.
+                safe={"state":receipt["state"]}
+                for k in ("pages","passed","failed","skipped"):
+                    if type(receipt.get(k)) is int:
+                        safe[k]=max(0,min(10000,receipt[k]))
+                pending["verification"]=safe
             check=s["check"]
             if check and (check["revision"]!=state["revision"] or now>check["until"]):
                 s["check"]=None
             elif check and not check.get("report"):
                 if req.get("checkId")==check["id"] and "report" in req:
                     check["report"]=public_check(req["report"],state,check["changes"])
+                    check["timeline"][-1].update(end=time.time(),state="failed" if check["report"]["issues"] else "done")
                     check["until"]=now+300
                 else:
+                    if check["timeline"][-1]["phase"]=="queue":
+                        at=time.time()
+                        check["timeline"][-1].update(end=at,state="done")
+                        check["timeline"].append(dict(phase="check",begin=at,state="running"))
                     result["check"]={k:check[k] for k in ("id","revision","changes")}
             return result
 
@@ -1005,13 +1268,24 @@ class AgentBridge:
                 if set(args)!={"query"} or not isinstance(args["query"],str) or len(args["query"])>160:
                     raise ValueError("请提供 160 字以内的预设检索词。")
                 search=component_reference if name=="component_reference" else preset_search
-                return dict(presets=search(args["query"],s["state"]),usage=PRESET_USAGE)
+                result=dict(presets=search(args["query"],s["state"]),usage=PRESET_USAGE)
+                if name=="preset_search" and stores and stores.get(pid):
+                    from .action_contracts import library_asset
+                    data=library_asset(stores[pid],"registry.json")
+                    manifest=json.loads(data) if data else {}
+                    patterns=studio_presets(manifest,s["state"],args["query"])
+                    if patterns:
+                        result.update(studioPresets=patterns,studioUsage=STUDIO_USAGE)
+                    matches=design_presets(manifest,s["state"],args["query"])
+                    if matches:
+                        result.update(designPresets=matches,designPresetUsage=DESIGN_PRESET_USAGE)
+                return result
             if name=="canvas_check_status":
                 check=s["check"]
                 if set(args)!={"id"} or not check or check["id"]!=args["id"] or now>check["until"]:
                     raise ValueError("预演已失效，请重新读取画布。")
                 return dict(id=check["id"],revision=check["revision"],status="ready" if check.get("report") else "checking",
-                            report=check.get("report"))
+                            report=check.get("report"),timeline=check["timeline"])
             if name in ("canvas_propose","canvas_check"):
                 if s["mode"] != "propose":
                     raise ValueError("当前授权为只读。")
@@ -1021,23 +1295,29 @@ class AgentBridge:
                     raise ValueError("画布已变化，请重新读取后提交。")
                 if name!="canvas_check" or args["changes"]!=[]:
                     validate(args["changes"],s["state"])
+                    check_palette_source(stores.get(pid) if stores else None,s["state"],args["changes"])
                 check=s["check"]
                 if check and not check.get("report") and now<check["until"]:
                     raise ValueError("请等待当前预演完成。")
                 if name=="canvas_check":
                     if not s["checkEnabled"]:
                         raise ValueError("请在搭建页明确勾选允许预演后重新授权。")
-                    s["check"]=dict(id=secrets.token_hex(8),until=now+100,**args)
+                    s["check"]=dict(id=secrets.token_hex(8),until=now+100,
+                                    timeline=[dict(phase="queue",begin=time.time(),state="waiting")],**args)
                     return dict(id=s["check"]["id"],status="checking",revision=args["revision"])
-                pending=dict(id=secrets.token_hex(8), **args)
+                pending=dict(id=secrets.token_hex(8),timeline=[dict(phase="review",begin=time.time(),state="waiting")],**args)
                 if check and check.get("report") and now<check["until"] and check["changes"]==args["changes"]:
                     if any(r["code"] in ("invalid","unchanged") for r in check["report"]["issues"]):
                         raise ValueError("请先修正无法执行或没有变化的操作。")
                     pending["preflight"]=check["report"]
+                    pending["timeline"][:0]=check["timeline"]
                 s.update(status="pending",accepted=None,pending=pending,check=None)
             elif name != "proposal_status":
                 raise ValueError("未知工具。")
-            return dict(status=s["status"],id=(s["pending"] or {}).get("id"),accepted=s.get("accepted"))
+            return dict(status=s["status"],id=(s["pending"] or {}).get("id"),accepted=s.get("accepted"),
+                        timeline=(s["pending"] or {}).get("timeline",[]),
+                        **({"verification":s["pending"]["verification"]} if s["status"]=="saved"
+                           and s["pending"] and "verification" in s["pending"] else {}))
 
 
 def call_local(file, params):

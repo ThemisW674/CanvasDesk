@@ -9,6 +9,7 @@ from http.client import HTTPException
 from urllib import error, request
 
 from .db import ROOT_DIR
+from .local_library import version_key
 from .registry import public_asset_name, sha256_bytes, signed_manifest, verify_library
 
 GALLERY_AGENT = "CanvasDesk-Gallery"
@@ -119,7 +120,7 @@ def _fetch_library(via, expected):
     return files
 
 
-def _cached(center):
+def cached_library(center):
     path = center.root / CACHE
     if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_TOTAL * 2:
         return None
@@ -130,7 +131,7 @@ def _cached(center):
 
 
 def _version(files):
-    return tuple(map(int, json.loads(files["registry.json"])["registryVersion"].split(".")))
+    return version_key(json.loads(files["registry.json"])["registryVersion"])
 
 
 def library(center, body):
@@ -151,7 +152,7 @@ def library(center, body):
         raise ValueError("官方资源无效或暂不可用，保留现有版本。") from None
 
     with center.lock:
-        saved = _cached(center)
+        saved = cached_library(center)
         if saved and (not files or _version(saved) > _version(files)):
             if expected and sha256_bytes(saved["registry.json"].encode()) != expected:
                 raise ValueError("缓存与所选版本不同，请重新检查。")
@@ -160,6 +161,7 @@ def library(center, body):
             raise ValueError("已离线，无可用的公开库缓存。可继续使用现有挂载或本机进阶库。")
         if expected is None:
             files = {name: files[name] for name in INDEX}
+            center.shelf.checked = (files, via)
         elif via != "cache" and files != saved:
             center.write_personal(CACHE, files=files)
     return dict(via=via, files=files)

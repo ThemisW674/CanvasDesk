@@ -13,6 +13,7 @@ import math
 import re
 import secrets
 import mimetypes
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
@@ -122,6 +123,7 @@ class CanvasDeskAPI:
                 {
                     "ok": True,
                     "service": "CanvasDesk Core Gateway",
+                    "serverTimeMs": int(time.time()*1000),
                     "version": "2.0.0",
                     "mode": "live",
                     "dbEngine": self.store.engine,
@@ -469,6 +471,10 @@ class CanvasDeskAPI:
                 if hit.get("confirm") and data.get("confirmed") is not True:
                     return _json_response(400, {"ok": False, "error": "操作需要人工确认。"})
                 private = is_private_pack(self.store, rec)
+                if rec["sourceId"].startswith("src_private_") and not private:
+                    return _json_response(409, {"ok": False, "error": "请挂载匹配的本机附属库并确认启用。"})
+                if private:
+                    private = (getattr(self.store, "side_libraries", None) or {}).get(rec["sourceId"]) or True
                 if private and not hit.get("localOnly") and backend_cfg.get("kind") == "service_bridge":
                     endpoint = self.store.get_service_endpoint_secret(backend_cfg["serviceRef"]) or {}
                     if endpoint.get("mode") == "live_http" and data.get("externalConfirmed") is not True:
