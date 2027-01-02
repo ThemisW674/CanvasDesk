@@ -2,18 +2,24 @@
 
 CanvasDesk 是一款 AI 辅助的低代码桌面搭建工具。用积木搭建工作台和看板，用图文叠放制作博客封面，再接入数据、配置交互并独立发布。
 
-## 下载 0.9.46
+## 下载 0.9.54
 
 | 平台 | 公开试用包 | 解压后如何打开 |
 | --- | --- | --- |
-| Windows x64 | [下载 Windows ZIP](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.46/CanvasDesk-0.9.46-windows-x64.zip) · 22.7 MiB | 完整解压到可写目录，双击 `CanvasDesk.exe`。保留同级 `engine` 文件夹，需要 WebView2 运行时。 |
-| macOS 12 及以上 · Apple 芯片 | [下载 Mac ZIP](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.46/CanvasDesk-0.9.46-macos-arm64.zip) · 20.8 MiB | 将 `CanvasDesk.app` 拖入有写入权限的「应用程序」目录后打开。此包不支持 Intel Mac。 |
+| Windows x64 | [下载 Windows ZIP](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.54/CanvasDesk-0.9.54-windows-x64.zip) · 22.9 MiB | 完整解压到可写目录，双击 `CanvasDesk.exe`。保留同级 `engine` 文件夹，需要 WebView2 运行时。 |
+| macOS 12 及以上 · Apple 芯片 | [下载 Mac ZIP](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.54/CanvasDesk-0.9.54-macos-arm64.zip) · 21.0 MiB | 将 `CanvasDesk.app` 拖入有写入权限的「应用程序」目录后打开。此包不支持 Intel Mac。 |
 
-[版本说明](https://github.com/ThemisW674/CanvasDesk/releases/tag/v0.9.46) · [SHA-256 校验值](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.46/SHA256SUMS.txt) · [校验清单签名](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.46/SHA256SUMS.txt.sig) · [旧版升级](#升级与备份) · [图文封面](#用图片和文字做一张封面) · [台账示例](#用三笔合同试搭台账) · [积木库](#下载和更新积木) · [从源码运行](#从源码运行)
+[版本说明](https://github.com/ThemisW674/CanvasDesk/releases/tag/v0.9.54) · [SHA-256 校验值](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.54/SHA256SUMS.txt) · [校验清单签名](https://github.com/ThemisW674/CanvasDesk/releases/download/v0.9.54/SHA256SUMS.txt.sig) · [旧版升级](#升级与备份) · [图文封面](#用图片和文字做一张封面) · [台账示例](#用三笔合同试搭台账) · [积木库](#下载和更新积木) · [从源码运行](#从源码运行)
 
 桌面版自带本地服务和 SQLite，无需安装 Python 或数据库服务，也无需配置 AI 即可手动搭建。Windows 包未做商业代码签名，Mac 包使用本地签名，未经 Apple 公证。请核对来源和校验值，遵循设备的安全策略。
 
-**0.9.46 新功能**　自由叠放画布让图片和文字可以互相覆盖。主程序和高级积木库分开更新，安装后可直接使用基础积木。已使用 0.9.45 公开版的用户，可从右上角「偏好设置 → 检查更新」升级。
+### 0.9.54 可以先试什么
+
+- **先看 AI 会改哪里。** 提案列出涉及的页面和积木。打开交互预览，拖动拉帘比较修改前后，试用筛选。保存前查看配色、标题层级和对齐检查，决定是否采用调整建议。
+- **给已有积木换样式。** 在「排版外观」选择图标或配色，在「数据与组件 → 项目图库」管理图片。样式、配色、动效、动作可以分别选，也可以从组合预设开始。
+- **管理多个项目用的库。** 同一台电脑可统一检查通用库更新。确认前能查看涉及的项目，每个项目保留自己的参数和数据绑定。用「组件精简」隐藏不常用的选项。
+
+[使用说明](docs/USAGE.md) · [试用参数滑块](docs/USAGE.md#试用一个高级积木) · [官方积木目录](https://github.com/ThemisW674/CanvasDesk-Blocks) · [从旧版升级](#升级与备份)
 
 ## 先看效果
 
@@ -48,7 +54,7 @@ CanvasDesk 是一款 AI 辅助的低代码桌面搭建工具。用积木搭建�
 
 > 在合同回款表上方加一个按项目名称搜索的输入框，再做一张已回款合计卡。保留原有列和记录。
 
-先核对共享范围，再看提案中的目标表、字段和布局。点「查看预演与审核」，确认后应用到开发版。不要把密钥、客户资料或未经授权的截图发给外部模型。
+发送前先核对共享范围，避免提交密钥、客户资料和未脱敏记录。收到提案后核对目标页面、表和字段。进入「交互预览」或「配色预览」试用，确认采用的修改会保存到开发版。对比方法见[审核 AI 修改](docs/USAGE.md#审核-ai-修改)。
 
 ## 常用功能在哪里
 
@@ -58,7 +64,7 @@ CanvasDesk 是一款 AI 辅助的低代码桌面搭建工具。用积木搭建�
 | 调整视觉与间距 | 「排版外观」可试看布局、填色、调整间距。用桌面、平板、手机预览核对小屏排版。 |
 | 导入数据 | 「数据与组件 → 数据模型」建表，或用「数据源」连接已有数据。在表头配置字段映射，先预览再导入。 |
 | 组织跨页联动与任务 | 「项目与中台 → 中台设计」查看和连接页面、数据源与流程。在「流程编排」配置步骤、运行条件与定时任务，查看运行记录。 |
-| 复用积木与模板 | 底部「组合」可复用积木组合。「模板 → 设计广场」提供 8 套工作台模板、16 个积木样板和设计参考。 |
+| 复用积木与模板 | 底部「组合」可复用积木组合。左栏「设计广场」提供工作台模板、积木样板和设计参考。 |
 | 记录一次操作 | 「录屏示教 → 项目录屏」录制后可剪辑并导出 GIF 或视频。分享前检查录屏中的数据。 |
 
 ## 用三笔合同试搭台账
@@ -90,18 +96,19 @@ CanvasDesk 是一款 AI 辅助的低代码桌面搭建工具。用积木搭建�
 
 ## 下载和更新积木
 
-在项目中打开「数据与组件 → 组件管理」，或从底部「资源 → 附属组件管理」进入。主程序更新、积木库更新和项目发布分别操作。
+新安装的桌面版可直接使用基础积木。要试用更多预设，请在已保存的项目打开 **数据与组件 → 组件管理**，也可以从「资源 → 附属组件管理」进入。官方 [CanvasDesk-Blocks 2027.1.2.4](https://github.com/ThemisW674/CanvasDesk-Blocks/releases/tag/v2027.1.2.4) 需要 0.9.52 或更高版本。仍在使用 0.9.46 时，请先[升级客户端](#升级与备份)。
 
-| 目标 | 操作 |
+| 目的 | 操作 |
 | --- | --- |
-| 安装官方积木 | 在「在线进阶库」选择官方 [CanvasDesk-Blocks](https://github.com/ThemisW674/CanvasDesk-Blocks)，点「检查更新」。核对版本后选择「安装并挂载」或「更新整库」。后端能力按需单独启用。 |
-| 导入本机签名库 | 在桌面版「本机独立库」点「导入签名库」，选包含 `registry.json` 和 `runtime.sig` 的完整目录。确认保存后，选择版本并点「挂载到项目」。 |
-| 复用同一份库 | 另一个项目可直接从本机列表选择版本并挂载。切换只影响当前项目，可回退到上一次选择。取消挂载后，本机副本仍然保留。 |
-| 沿用已挂载的文件夹 | 有读取权限且签名库完整时，点「保存已挂载的库」，再点「挂载到项目」。若授权失效，请重新导入原签名目录。 |
+| 首次安装 | 在「在线进阶库」选择「官方 · CanvasDesk-Blocks」，点「检查更新 → 安装并挂载」。核对「项目锁定」版本，再选「通用分析 → 参数试算表单 → 加入画布」。 |
+| 只更新一个项目 | 在原项目检查更新，点「仅更新当前项目」。已有上一版时可点「回退至」切换。 |
+| 一起更新多个项目 | 打开「偏好设置 → 通用库更新 → 检查官方更新」，核对待更新清单后确认。未挂载的项目会跳过。 |
+| 离线使用 | [下载签名包](https://github.com/ThemisW674/CanvasDesk-Blocks/releases/download/v2027.1.2.4/CanvasDesk-Blocks-2027.1.2.4.zip)并解压，在「本机独立库 → 导入签名库」选择直接包含 `registry.json` 和 `runtime.sig` 的目录，选择版本并点「挂载到项目」。 |
+| 减少选项 | 在「偏好设置 → 通用库更新 → 组件精简」搜索并点「本机隐藏」。已用到它的页面仍可运行。 |
 
-**保存与更新**　桌面版将本机库保存在项目数据目录下的 `Extensions` 文件夹。迁移或完整备份项目数据目录时会一并保留它。只更新程序会保留本机库。在线库优先直连 GitHub，失败时尝试 jsDelivr 和已验证的缓存。启动检查只提示可用更新，安装前需确认。
+桌面版把本机库保存在项目数据目录下的 `Extensions` 文件夹。通用库在线获取优先连接 GitHub，失败时尝试 jsDelivr 和已验证的缓存。首次安装和更新都需确认。更新通用库时，独立挂载的附属包、已启用的后端和已发布版本各自保留。[查看各类预设与操作示例](https://github.com/ThemisW674/CanvasDesk-Blocks/blob/main/GUIDE.md)
 
-**设计广场**　从「模板 → 设计广场 → 导入」选择「联网获取」刷新[官方样板](https://github.com/ThemisW674/CanvasDesk-Blocks/blob/main/templates/workbenches.cdkit.json)，或选择「手动导入」加载本地样板。投稿和审核暂未开放。
+**设计广场**　点左栏「设计广场 → 导入」，选择「联网获取」刷新[官方样板](https://github.com/ThemisW674/CanvasDesk-Blocks/blob/main/templates/workbenches.cdkit.json)，或选择「手动导入」加载本地样板。投稿和审核暂未开放。
 
 ## 发布自己的项目
 
@@ -127,7 +134,7 @@ CanvasDesk 是一款 AI 辅助的低代码桌面搭建工具。用积木搭建�
 1. 查看当前版本、新版本和适用平台。没有可用更新时可直接关闭。程序更新与高级积木库更新互相独立。
 2. 保存工作并关闭其他项目窗口，点击带版本号和包大小的更新按钮。在系统窗口确认「下载并重启」。取消时不会下载程序。
 3. 客户端检查发布签名、大小、SHA-256 和安装内容，通过后自动替换程序并重启。原项目目录继续使用，已发布的业务程序不随搭建器更新。
-4. 上一版程序保存在安装位置旁的 `CanvasDesk Rollback` 文件夹。需要回退时，先退出并停止后台，另存当前程序，再将上一版 `CanvasDesk.app` 或 `CanvasDesk.exe` 和配套 `engine` 放回原位置。不要移动项目数据。若要恢复历史数据，请另行使用「数据管理」。旧版不支持编辑新增的自由叠放画布。
+4. 上一版程序保存在安装位置旁的 `CanvasDesk Rollback` 文件夹。需要回退时，先退出并停止后台，另存当前程序，再将上一版 `CanvasDesk.app` 或 `CanvasDesk.exe` 和配套 `engine` 放回原位置。不要移动项目数据。若要恢复历史数据，请另行使用「数据管理」。若回退到 0.9.46，请先核对[积木库兼容版本](https://github.com/ThemisW674/CanvasDesk-Blocks#先看客户端版本)，保留升级前的备份。
 
 自动更新需要能访问官方 GitHub 和写入程序目录。遇到下载、权限或验证错误，请保留原程序和回退目录，稍后重试或按下方步骤手动升级。定制版、试用版和默认自建版本仅查询公开版本，请继续使用同一渠道的安装包。
 
@@ -143,7 +150,7 @@ CanvasDesk 是一款 AI 辅助的低代码桌面搭建工具。用积木搭建�
 
 ## 从源码运行
 
-**只体验画布**　[下载源码](https://github.com/ThemisW674/CanvasDesk/archive/refs/heads/main.zip)并解压，双击 [canvasdesk-builder-v1.html](prototypes/canvasdesk-builder-v1.html)。可在「资源 → 附属组件管理」挂载仓库中的 `extensions` 目录。只加载可信来源的代码。
+**只体验画布**　[下载源码](https://github.com/ThemisW674/CanvasDesk/archive/refs/heads/main.zip)并解压，双击 [canvasdesk-builder-v1.html](prototypes/canvasdesk-builder-v1.html)。可在「资源 → 附属组件管理」挂载源码附带的示例库 `extensions` 目录。只加载可信来源的代码。
 
 **运行项目中心**　在仓库根目录使用 Python 3.10 或更新版本执行以下命令。
 
@@ -196,3 +203,5 @@ python3 -B scripts/check_community_delivery.py
 ```
 
 默认验证 SQLite。仅在使用可丢弃的独立测试数据库时设置 `CANVASDESK_TEST_PG`。
+
+在与 GitHub 最新正式版一致的源码上，可用 `python3 -B scripts/check_public_upgrade.py` 实测在线升级。此测试需要网络和桌面构建的 Python 依赖，在 Apple 芯片 Mac 或 Windows x64 的临时目录下载两个正式包，验证版本切换、回退副本、项目保留及官方积木库挂载。它会直接重启测试用的桌面服务，不打开系统窗口。
